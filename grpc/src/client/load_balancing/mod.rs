@@ -58,7 +58,11 @@ pub mod registry;
 pub mod round_robin;
 pub mod subchannel;
 pub use registry::GLOBAL_LB_REGISTRY;
+pub use work::ChildId;
+pub use work::Work;
 pub use work::WorkData;
+pub use work::WorkQueue;
+pub use work::WorkRoute;
 pub use work::WorkScheduler;
 
 #[cfg(any(test, feature = "__internal-test-utils"))]
@@ -128,9 +132,15 @@ pub trait LbPolicy: Send + Sync + Debug + 'static {
     /// This is also how subchannel state updates are delivered: when a
     /// subchannel created by this policy changes state, the channel schedules
     /// work on the WorkScheduler that was passed to
-    /// [`ChannelController::new_subchannel`], and `data` contains a
+    /// [`ChannelController::new_subchannel`], and the work's data is a
     /// [`SubchannelUpdate`](subchannel::SubchannelUpdate).
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController);
+    ///
+    /// The channel calls the root policy with all work.  A parent passes work
+    /// for its children on, unchanged: [`Work::next_hop`] (or
+    /// [`Work::is_within`] a child's route) says which child it is for.  A
+    /// parent that gives its only child its own WorkScheduler instead
+    /// recognizes its own work by its data and passes everything else on.
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController);
 
     /// Called by the channel when an LbPolicy goes idle and the channel
     /// wants it to start connecting to subchannels again.
@@ -143,7 +153,7 @@ pub trait LbPolicy: Send + Sync + Debug + 'static {
 pub struct LbPolicyOptions {
     /// A hook into the channel's work scheduler that allows the LbPolicy to
     /// request the ability to perform operations on the ChannelController.
-    pub work_scheduler: Arc<dyn WorkScheduler>,
+    pub work_scheduler: WorkScheduler,
     pub runtime: GrpcRuntime,
 }
 
@@ -292,7 +302,7 @@ pub trait ChannelController: Send + Sync {
     fn new_subchannel(
         &mut self,
         address: &Address,
-        work_scheduler: Arc<dyn WorkScheduler>,
+        work_scheduler: WorkScheduler,
     ) -> (Arc<dyn Subchannel>, SubchannelState);
 
     /// Provides a new snapshot of the LB policy's state to the channel.
@@ -575,8 +585,8 @@ impl<T: LbPolicy + ?Sized> LbPolicy for Box<T> {
         (**self).resolver_update(update, config, channel_controller)
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        (**self).work(data, channel_controller);
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        (**self).work(work, channel_controller);
     }
 
     fn exit_idle(&mut self, channel_controller: &mut dyn ChannelController) {

@@ -38,7 +38,7 @@ use crate::client::load_balancing::LbState;
 use crate::client::load_balancing::PickOptions;
 use crate::client::load_balancing::PickResult;
 use crate::client::load_balancing::Picker;
-use crate::client::load_balancing::WorkData;
+use crate::client::load_balancing::Work;
 use crate::client::load_balancing::child_manager::ChildManager;
 use crate::client::load_balancing::child_manager::ChildUpdate;
 use crate::client::load_balancing::pick_first::PickFirstBuilder;
@@ -185,8 +185,8 @@ impl LbPolicy for RoundRobinPolicy {
         Ok(())
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        self.child_manager.work(data, channel_controller);
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        self.child_manager.work(work, channel_controller);
         self.update_picker(channel_controller);
     }
 

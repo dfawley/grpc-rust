@@ -36,7 +36,7 @@ use crate::client::load_balancing::LbState;
 use crate::client::load_balancing::PickOptions;
 use crate::client::load_balancing::PickResult;
 use crate::client::load_balancing::Picker;
-use crate::client::load_balancing::WorkData;
+use crate::client::load_balancing::Work;
 use crate::client::load_balancing::WorkScheduler;
 use crate::client::name_resolution::ResolverUpdate;
 
@@ -109,9 +109,9 @@ where
         }
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
         if let Inner::Built(delegate) = &mut self.inner {
-            delegate.work(data, channel_controller);
+            delegate.work(work, channel_controller);
         } else {
             // The channel should only give us a work call if we asked for it
             // via the WakeUpPicker.
@@ -156,12 +156,12 @@ where
 /// to wake up the wrapped delegate policy) and queues every RPC.
 #[derive(Debug)]
 pub struct WakeUpPicker {
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
     triggered_work: AtomicBool,
 }
 
 impl WakeUpPicker {
-    fn new(work_scheduler: Arc<dyn WorkScheduler>) -> Self {
+    fn new(work_scheduler: WorkScheduler) -> Self {
         Self {
             work_scheduler,
             triggered_work: AtomicBool::new(false),
@@ -258,11 +258,11 @@ mod tests {
         assert!(matches!(res, PickResult::Queue));
 
         // Picking should have scheduled work.
-        let data = env.expect_schedule_work();
-        assert!(data.is_none());
+        let work = env.expect_schedule_work();
+        assert!(work.data().is_none());
 
         // Call work on lazy to honor its request.
-        env.policy.work(data, &mut env.tcc);
+        env.policy.work(work, &mut env.tcc);
 
         // Verify delegate was built and received the pending update.
         assert_eq!(rx.recv().unwrap(), MockEvent::Build);
@@ -291,7 +291,7 @@ mod tests {
         }
 
         // Only a single work item should have been scheduled.
-        assert!(env.expect_schedule_work().is_none());
+        assert!(env.expect_schedule_work().data().is_none());
         env.expect_no_events();
     }
 
@@ -380,11 +380,7 @@ mod tests {
             self.tx.send(MockEvent::ResolverUpdate).unwrap();
             Ok(())
         }
-        fn work(
-            &mut self,
-            _work_data: Option<WorkData>,
-            _channel_controller: &mut dyn ChannelController,
-        ) {
+        fn work(&mut self, _work: Work, _channel_controller: &mut dyn ChannelController) {
             self.tx.send(MockEvent::Work).unwrap();
         }
         fn exit_idle(&mut self, _channel_controller: &mut dyn ChannelController) {

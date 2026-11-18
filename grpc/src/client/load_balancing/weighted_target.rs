@@ -57,7 +57,7 @@ use crate::client::load_balancing::ParsedLbConfig;
 use crate::client::load_balancing::PickOptions;
 use crate::client::load_balancing::PickResult;
 use crate::client::load_balancing::Picker;
-use crate::client::load_balancing::WorkData;
+use crate::client::load_balancing::Work;
 use crate::client::load_balancing::child_manager::ChildManager;
 use crate::client::load_balancing::child_manager::ChildUpdate;
 use crate::client::load_balancing::endpoint_filtering;
@@ -222,8 +222,8 @@ impl LbPolicy for WeightedTargetPolicy {
         result
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        self.child_manager.work(data, channel_controller);
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        self.child_manager.work(work, channel_controller);
         if self.child_manager.child_updated() {
             self.update_picker(channel_controller);
         }

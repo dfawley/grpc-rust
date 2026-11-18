@@ -56,6 +56,7 @@ use std::time::Duration;
 
 use crate::client::ConnectivityState;
 use crate::client::load_balancing::ChannelController;
+use crate::client::load_balancing::ChildId;
 use crate::client::load_balancing::FailingPicker;
 use crate::client::load_balancing::GLOBAL_LB_REGISTRY;
 use crate::client::load_balancing::LbConfigJson;
@@ -64,6 +65,7 @@ use crate::client::load_balancing::LbPolicyBuilder;
 use crate::client::load_balancing::LbPolicyOptions;
 use crate::client::load_balancing::LbState;
 use crate::client::load_balancing::ParsedLbConfig;
+use crate::client::load_balancing::Work;
 use crate::client::load_balancing::WorkData;
 use crate::client::load_balancing::WorkScheduler;
 use crate::client::load_balancing::child_manager::Child;
@@ -279,7 +281,7 @@ impl Drop for Timer {
 impl Timer {
     /// Spawns a new timer for the given duration that schedules work on
     /// completion.
-    fn new(duration: Duration, work_scheduler: Arc<dyn WorkScheduler>, rt: GrpcRuntime) -> Timer {
+    fn new(duration: Duration, work_scheduler: WorkScheduler, rt: GrpcRuntime) -> Timer {
         let rt_clone = rt.clone();
         let expired = Arc::new(AtomicBool::new(false));
         let expired_clone = expired.clone();
@@ -345,7 +347,7 @@ impl ChildState {
     /// is connecting.
     fn from_connectivity_state(
         connectivity_state: ConnectivityState,
-        work_scheduler: &Arc<dyn WorkScheduler>,
+        work_scheduler: &WorkScheduler,
         rt: &GrpcRuntime,
     ) -> Self {
         match connectivity_state {
@@ -365,7 +367,7 @@ impl ChildState {
     fn update(
         &mut self,
         connectivity_state: ConnectivityState,
-        work_scheduler: &Arc<dyn WorkScheduler>,
+        work_scheduler: &WorkScheduler,
         rt: &GrpcRuntime,
     ) {
         match (&*self, connectivity_state) {
@@ -404,6 +406,7 @@ impl LbPolicyBuilder for Builder {
             published_lb_state: None,
             rt,
             work_scheduler: options.work_scheduler,
+            next_child_id: 0,
         }
     }
 
@@ -438,7 +441,9 @@ struct PriorityPolicy {
     /// child events do not change the active picker.
     published_lb_state: Option<LbState>,
     rt: GrpcRuntime,
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
+    /// The ChildId to give the next child policy created.
+    next_child_id: u64,
 }
 
 impl LbPolicy for PriorityPolicy {
@@ -519,22 +524,16 @@ impl LbPolicy for PriorityPolicy {
         }
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        debug_assert!(
-            data.is_some(),
-            "PriorityPolicy::work called with None value"
-        );
+    fn work(&mut self, mut work: Work, channel_controller: &mut dyn ChannelController) {
         // Work items scheduled by PriorityPolicy's own timers only trigger
         // reconciliation; all other work items belong to a child policy.
-        if let Some(mut data) = data
-            && data.downcast_ref::<PriorityTimerWork>().is_none()
-        {
+        if work.next_hop(self.work_scheduler.route()).is_some() {
             // Offer the item to each child until one claims it.  Items
             // belonging to deleted children are dropped.
             for child in self.children.iter_mut().filter_map(|c| c.child.as_mut()) {
-                match child.policy.try_work(data, channel_controller) {
+                match child.policy.try_work(work, channel_controller) {
                     Ok(()) => break,
-                    Err(unclaimed) => data = unclaimed,
+                    Err(unclaimed) => work = unclaimed,
                 }
             }
         }
@@ -575,7 +574,7 @@ impl CreatedChild {
     /// Updates `state` to reflect the connectivity state most recently
     /// reported by the child policy and the state of its failover timer.
     /// Starts a failover timer if the child starts connecting.
-    fn update_state(&mut self, work_scheduler: &Arc<dyn WorkScheduler>, rt: &GrpcRuntime) {
+    fn update_state(&mut self, work_scheduler: &WorkScheduler, rt: &GrpcRuntime) {
         self.state
             .update(self.policy.state().connectivity_state, work_scheduler, rt);
     }
@@ -671,8 +670,11 @@ impl PriorityPolicy {
                 }
                 // Lazily create and initialize the child if uninitialized.
                 None => {
+                    let id = ChildId(self.next_child_id);
+                    self.next_child_id += 1;
                     let mut policy = Child::from_fn(
                         "graceful_switch",
+                        id,
                         LbPolicyOptions {
                             work_scheduler: self.work_scheduler.clone(),
                             runtime: self.rt.clone(),

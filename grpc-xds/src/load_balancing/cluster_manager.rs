@@ -50,7 +50,7 @@ use grpc::__unstable::client::load_balancing::ParsedLbConfig;
 use grpc::__unstable::client::load_balancing::PickOptions;
 use grpc::__unstable::client::load_balancing::PickResult;
 use grpc::__unstable::client::load_balancing::Picker;
-use grpc::__unstable::client::load_balancing::WorkData;
+use grpc::__unstable::client::load_balancing::Work;
 use grpc::__unstable::client::load_balancing::child_manager::ChildManager;
 use grpc::__unstable::client::load_balancing::child_manager::ChildUpdate;
 use grpc::__unstable::client::load_balancing::registry::GLOBAL_LB_REGISTRY;
@@ -163,10 +163,11 @@ impl LbPolicy for ClusterManagerPolicy {
         result.map_err(|e| format!("failed to update xds_cluster_manager children: {e}"))
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        // Forward data unconditionally: `ChildManager::work` debug_asserts on a
-        // `None` payload, and suppressing that here would hide the violation.
-        self.child_manager.work(data, channel_controller);
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        // Forward work unconditionally: `ChildManager::work` debug_asserts on
+        // work that is not for a child, and suppressing that here would hide
+        // the violation.
+        self.child_manager.work(work, channel_controller);
         if self.child_manager.child_updated() {
             self.update_picker(channel_controller);
         }
@@ -222,10 +223,12 @@ mod tests {
     use std::sync::Mutex;
 
     use grpc::__unstable::client::load_balancing::GLOBAL_LB_REGISTRY;
+    use grpc::__unstable::client::load_balancing::WorkQueue;
     use grpc::__unstable::client::load_balancing::WorkScheduler;
     use grpc::__unstable::client::load_balancing::round_robin::POLICY_NAME as RR_POLICY_NAME;
     use grpc::__unstable::client::load_balancing::subchannel::Subchannel;
     use grpc::__unstable::client::load_balancing::subchannel::SubchannelState;
+    use grpc::__unstable::client::load_balancing::test_utils;
     use grpc::__unstable::client::name_resolution::Endpoint;
     use grpc::__unstable::rt::default_runtime;
     use grpc::client::CallOptions;
@@ -461,7 +464,7 @@ mod tests {
         GLOBAL_LB_REGISTRY.add_builder(TestDummyLbBuilder);
         let scheduler = Arc::new(MockScheduler::default());
         let policy = ClusterManagerBuilder.build(LbPolicyOptions {
-            work_scheduler: scheduler.clone(),
+            work_scheduler: test_utils::new_root_work_scheduler(scheduler.clone()),
             runtime: default_runtime(),
         });
         let controller = MockChannelController { latest_state: None };
@@ -550,12 +553,12 @@ mod tests {
 
     #[derive(Debug, Default)]
     struct MockScheduler {
-        queued_work: Mutex<Vec<Option<WorkData>>>,
+        queued_work: Mutex<Vec<Work>>,
     }
 
-    impl WorkScheduler for MockScheduler {
-        fn schedule_work(&self, data: Option<WorkData>) {
-            self.queued_work.lock().unwrap().push(data);
+    impl WorkQueue for MockScheduler {
+        fn enqueue(&self, work: Work) {
+            self.queued_work.lock().unwrap().push(work);
         }
     }
 
@@ -567,7 +570,7 @@ mod tests {
         fn new_subchannel(
             &mut self,
             _address: &Address,
-            _work_scheduler: Arc<dyn WorkScheduler>,
+            _work_scheduler: WorkScheduler,
         ) -> (Arc<dyn Subchannel>, SubchannelState) {
             unimplemented!()
         }
@@ -593,7 +596,7 @@ mod tests {
 
     #[derive(Debug)]
     struct TestDummyLbPolicy {
-        work_scheduler: Arc<dyn WorkScheduler>,
+        work_scheduler: WorkScheduler,
         tag: String,
         endpoints: Vec<Endpoint>,
     }
@@ -641,11 +644,7 @@ mod tests {
             Ok(())
         }
 
-        fn work(
-            &mut self,
-            _data: Option<WorkData>,
-            channel_controller: &mut dyn ChannelController,
-        ) {
+        fn work(&mut self, _work: Work, channel_controller: &mut dyn ChannelController) {
             channel_controller.update_picker(LbState {
                 connectivity_state: ConnectivityState::Ready,
                 picker: self.tagged_picker(),

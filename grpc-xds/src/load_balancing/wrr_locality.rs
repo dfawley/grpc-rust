@@ -41,6 +41,7 @@
 use std::sync::Arc;
 
 use grpc::__unstable::client::load_balancing::ChannelController;
+use grpc::__unstable::client::load_balancing::ChildId;
 use grpc::__unstable::client::load_balancing::FailingPicker;
 use grpc::__unstable::client::load_balancing::LbConfigJson;
 use grpc::__unstable::client::load_balancing::LbPolicy;
@@ -48,7 +49,7 @@ use grpc::__unstable::client::load_balancing::LbPolicyBuilder;
 use grpc::__unstable::client::load_balancing::LbPolicyOptions;
 use grpc::__unstable::client::load_balancing::LbState;
 use grpc::__unstable::client::load_balancing::ParsedLbConfig;
-use grpc::__unstable::client::load_balancing::WorkData;
+use grpc::__unstable::client::load_balancing::Work;
 use grpc::__unstable::client::load_balancing::WorkScheduler;
 use grpc::__unstable::client::load_balancing::child_manager::Child;
 use grpc::__unstable::client::load_balancing::registry::GLOBAL_LB_REGISTRY;
@@ -120,7 +121,7 @@ impl LbPolicyBuilder for WrrLocalityBuilder {
 struct WrrLocalityPolicy {
     child: Option<(Child, ParsedLbConfig)>,
     runtime: GrpcRuntime,
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
     child_policy_name: &'static str,
 }
 
@@ -188,8 +189,10 @@ impl WrrLocalityPolicy {
     ) -> &mut (Child, ParsedLbConfig) {
         let child = match self.child.take() {
             Some((child, _old_config)) => child,
+            // The child is never replaced, so its id can be constant.
             None => Child::new(
                 &*child_config.builder,
+                ChildId(0),
                 LbPolicyOptions {
                     work_scheduler: self.work_scheduler.clone(),
                     runtime: self.runtime.clone(),
@@ -253,15 +256,24 @@ impl LbPolicy for WrrLocalityPolicy {
         Self::update_child(child, last_config, update, channel_controller)
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        let Some(data) = data else {
-            debug_assert!(false, "{POLICY_NAME}: work called with None value");
-            return;
-        };
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        // All work is for the child, which exists once the first resolver
+        // update arrives and is never removed.
         let Some((child, _)) = &mut self.child else {
+            debug_assert!(
+                false,
+                "{POLICY_NAME}: work called with {work:?} before its child exists"
+            );
             return;
         };
-        if child.try_work(data, channel_controller).is_ok() && child.take_updated() {
+        let result = child.try_work(work, channel_controller);
+        if let Err(work) = &result {
+            debug_assert!(
+                false,
+                "{POLICY_NAME}: work called with {work:?}, not for its child"
+            );
+        }
+        if result.is_ok() && child.take_updated() {
             channel_controller.update_picker(child.state().clone());
         }
     }
@@ -649,11 +661,11 @@ mod tests {
     #[test]
     #[cfg_attr(
         debug_assertions,
-        should_panic(expected = "xds_wrr_locality_experimental: work called with None value")
+        should_panic(expected = "xds_wrr_locality_experimental: work called with")
     )]
-    fn work_with_none_panics_in_debug() {
+    fn work_not_for_child_panics_in_debug() {
         let mut t = new_env();
-        t.policy.work(None, &mut t.tcc);
+        t.policy.work(test_utils::root_work(None), &mut t.tcc);
     }
 
     impl Default for WrrLocalityConfig {
@@ -785,12 +797,7 @@ mod tests {
             Ok(())
         }
 
-        fn work(
-            &mut self,
-            _data: Option<WorkData>,
-            _channel_controller: &mut dyn ChannelController,
-        ) {
-        }
+        fn work(&mut self, _work: Work, _channel_controller: &mut dyn ChannelController) {}
 
         fn exit_idle(&mut self, _channel_controller: &mut dyn ChannelController) {}
     }

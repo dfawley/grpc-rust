@@ -108,7 +108,7 @@ mod test {
     use crate::client::load_balancing::LbPolicy;
     use crate::client::load_balancing::LbPolicyBuilder;
     use crate::client::load_balancing::LbPolicyOptions;
-    use crate::client::load_balancing::WorkData;
+    use crate::client::load_balancing::Work;
     use crate::client::load_balancing::pick_first::PickFirstPolicy;
     use crate::client::load_balancing::round_robin::RoundRobinPolicy;
     use crate::client::name_resolution::ResolverUpdate;
@@ -149,7 +149,7 @@ mod test {
             unimplemented!()
         }
 
-        fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
+        fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
             unimplemented!()
         }
 

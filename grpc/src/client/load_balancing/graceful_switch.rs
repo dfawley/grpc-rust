@@ -26,12 +26,13 @@ use std::sync::Arc;
 
 use crate::client::ConnectivityState;
 use crate::client::load_balancing::ChannelController;
+use crate::client::load_balancing::ChildId;
 use crate::client::load_balancing::DynLbConfig;
 use crate::client::load_balancing::DynLbPolicyBuilder;
 use crate::client::load_balancing::LbPolicy;
 use crate::client::load_balancing::LbPolicyBuilder;
 use crate::client::load_balancing::LbPolicyOptions;
-use crate::client::load_balancing::WorkData;
+use crate::client::load_balancing::Work;
 use crate::client::load_balancing::WorkScheduler;
 use crate::client::load_balancing::child_manager::Child;
 use crate::client::name_resolution::ResolverUpdate;
@@ -67,7 +68,10 @@ pub struct GracefulSwitchPolicy {
     active: Option<Child>,
     pending: Option<Child>,
     runtime: GrpcRuntime,
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
+    /// The ChildId to give the next new child.  A child keeps its id when it
+    /// is promoted from pending to active.
+    next_child_id: u64,
 }
 
 impl LbPolicy for GracefulSwitchPolicy {
@@ -108,21 +112,16 @@ impl LbPolicy for GracefulSwitchPolicy {
         result
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        let Some(data) = data else {
-            debug_assert!(false, "GracefulSwitch::work called with None value");
-            return;
-        };
-
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
         // Try sending the work item to the pending child if there is one.
-        let data = match &mut self.pending {
-            None => data,
+        let work = match &mut self.pending {
+            None => work,
             Some(pending) => {
-                match pending.try_work(data, channel_controller) {
+                match pending.try_work(work, channel_controller) {
                     // Work item was consumed; reconcile children and return.
                     Ok(()) => return self.reconcile(channel_controller),
                     // Work item was not consumed; keep trying.
-                    Err(data) => data,
+                    Err(work) => work,
                 }
             }
         };
@@ -132,7 +131,7 @@ impl LbPolicy for GracefulSwitchPolicy {
             debug_assert!(false, "work called before resolver_update");
             return;
         };
-        let _ = active.try_work(data, channel_controller);
+        let _ = active.try_work(work, channel_controller);
         self.reconcile(channel_controller);
     }
 
@@ -148,12 +147,13 @@ impl LbPolicy for GracefulSwitchPolicy {
 
 impl GracefulSwitchPolicy {
     /// Creates a new Graceful Switch policy.
-    pub fn new(runtime: GrpcRuntime, work_scheduler: Arc<dyn WorkScheduler>) -> Self {
+    pub fn new(runtime: GrpcRuntime, work_scheduler: WorkScheduler) -> Self {
         GracefulSwitchPolicy {
             active: None,
             pending: None,
             runtime,
             work_scheduler,
+            next_child_id: 0,
         }
     }
 
@@ -164,12 +164,14 @@ impl GracefulSwitchPolicy {
     }
 
     /// Constructs a new child policy and returns it.
-    fn create_child(&self, builder: &DynLbPolicyBuilder) -> Child {
+    fn create_child(&mut self, builder: &DynLbPolicyBuilder) -> Child {
         let options = LbPolicyOptions {
             work_scheduler: self.work_scheduler.clone(),
             runtime: self.runtime.clone(),
         };
-        Child::new(builder, options)
+        let id = ChildId(self.next_child_id);
+        self.next_child_id += 1;
+        Child::new(builder, id, options)
     }
 
     /// Called after every call into a child.
@@ -252,7 +254,7 @@ mod test {
         fn new(
             addresses: &Vec<Address>,
             channel_controller: &mut dyn ChannelController,
-            work_scheduler: Arc<dyn WorkScheduler>,
+            work_scheduler: WorkScheduler,
         ) -> Self {
             let mut scl = TestSubchannelList {
                 subchannels: Vec::new(),

@@ -47,7 +47,10 @@ use crate::client::load_balancing::PickResult;
 use crate::client::load_balancing::Picker;
 use crate::client::load_balancing::Subchannel;
 use crate::client::load_balancing::SubchannelState;
+use crate::client::load_balancing::Work;
 use crate::client::load_balancing::WorkData;
+use crate::client::load_balancing::WorkQueue;
+use crate::client::load_balancing::WorkRoute;
 use crate::client::load_balancing::WorkScheduler;
 use crate::client::load_balancing::subchannel::ForwardingSubchannel;
 use crate::client::load_balancing::subchannel::SubchannelUpdate;
@@ -68,7 +71,7 @@ pub struct TestSubchannel {
     // The work scheduler provided by the policy that created this subchannel,
     // used to deliver state updates about it.  None for subchannels that were
     // not created through a TestChannelController.
-    work_scheduler: Option<Arc<dyn WorkScheduler>>,
+    work_scheduler: Option<WorkScheduler>,
 }
 
 impl TestSubchannel {
@@ -83,7 +86,7 @@ impl TestSubchannel {
     pub fn new_with_work_scheduler(
         address: Address,
         tx_connect: mpsc::Sender<TestEvent>,
-        work_scheduler: Arc<dyn WorkScheduler>,
+        work_scheduler: WorkScheduler,
     ) -> Self {
         Self {
             address,
@@ -175,7 +178,7 @@ impl ChannelController for TestChannelController {
     fn new_subchannel(
         &mut self,
         address: &Address,
-        work_scheduler: Arc<dyn WorkScheduler>,
+        work_scheduler: WorkScheduler,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         println!("new_subchannel called for address {}", address);
         let subchannel: Arc<dyn Subchannel> = Arc::new(TestSubchannel::new_with_work_scheduler(
@@ -200,12 +203,31 @@ impl ChannelController for TestChannelController {
 }
 
 #[derive(Debug)]
-pub struct TestWorkScheduler {
-    pub tx_work: mpsc::Sender<Option<WorkData>>,
+pub struct TestWorkQueue {
+    pub tx_work: mpsc::Sender<Work>,
 }
 
-impl WorkScheduler for TestWorkScheduler {
-    fn schedule_work(&self, data: Option<WorkData>) {
+impl TestWorkQueue {
+    /// Returns a root WorkScheduler whose work is sent to `tx_work`.
+    pub fn new_scheduler(tx_work: mpsc::Sender<Work>) -> WorkScheduler {
+        new_root_work_scheduler(Arc::new(TestWorkQueue { tx_work }))
+    }
+}
+
+/// Returns a WorkScheduler for a root policy whose work is queued on `queue`,
+/// for tests that run a policy without a channel.
+pub fn new_root_work_scheduler(queue: Arc<dyn WorkQueue>) -> WorkScheduler {
+    WorkScheduler::new_root(queue)
+}
+
+/// Returns work for the root policy, for tests that call a policy's `work`
+/// method directly.
+pub fn root_work(data: Option<WorkData>) -> Work {
+    Work::new(WorkRoute::root(), data)
+}
+
+impl WorkQueue for TestWorkQueue {
+    fn enqueue(&self, data: Work) {
         // Subchannels schedule work when they are dropped, which can happen
         // after the test has stopped listening.  Ignore the error rather than
         // panicking inside a Drop impl.
@@ -221,7 +243,7 @@ impl WorkScheduler for TestWorkScheduler {
 /// [`TestEnv`].
 pub fn run_pending_work<P: LbPolicy + ?Sized>(
     policy: &mut P,
-    rx_work: &mpsc::Receiver<Option<WorkData>>,
+    rx_work: &mpsc::Receiver<Work>,
     channel_controller: &mut dyn ChannelController,
 ) {
     let mut got_work = false;
@@ -241,16 +263,16 @@ pub struct TestEnv<P> {
     pub policy: P,
     pub tcc: TestChannelController,
     pub rx_events: mpsc::Receiver<TestEvent>,
-    pub rx_work: mpsc::Receiver<Option<WorkData>>,
+    pub rx_work: mpsc::Receiver<Work>,
 }
 
 impl<P> TestEnv<P> {
     /// Creates the test environment using a LbPolicyBuilder-like closure for
     /// policies that don't implement LbPolicyBuilder.
-    pub fn new(build_policy: impl FnOnce(Arc<dyn WorkScheduler>) -> P) -> Self {
+    pub fn new(build_policy: impl FnOnce(WorkScheduler) -> P) -> Self {
         let (tx_events, rx_events) = mpsc::channel::<TestEvent>();
-        let (tx_work, rx_work) = mpsc::channel::<Option<WorkData>>();
-        let work_scheduler = Arc::new(TestWorkScheduler { tx_work });
+        let (tx_work, rx_work) = mpsc::channel::<Work>();
+        let work_scheduler = TestWorkQueue::new_scheduler(tx_work);
         Self {
             policy: build_policy(work_scheduler),
             tcc: TestChannelController { tx_events },
@@ -394,7 +416,7 @@ impl<P> TestEnv<P> {
 
     /// Verifies that the policy scheduled work, and returns the data it was
     /// scheduled with.
-    pub fn expect_schedule_work(&mut self) -> Option<WorkData> {
+    pub fn expect_schedule_work(&mut self) -> Work {
         match self.rx_work.try_recv() {
             Ok(data) => data,
             Err(e) => panic!("expected scheduled work, got error: {e:?}"),
@@ -548,9 +570,9 @@ impl LbPolicy for StubPolicy {
         }
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
         if let Some(f) = &self.funcs.work {
-            f(&mut self.data, data, channel_controller);
+            f(&mut self.data, work.into_data(), channel_controller);
         }
     }
 }

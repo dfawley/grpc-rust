@@ -35,6 +35,7 @@ use crate::client::load_balancing::LbState;
 use crate::client::load_balancing::PickOptions;
 use crate::client::load_balancing::PickResult;
 use crate::client::load_balancing::Picker;
+use crate::client::load_balancing::Work;
 use crate::client::load_balancing::WorkData;
 use crate::client::load_balancing::WorkScheduler;
 use crate::client::load_balancing::subchannel::ForwardingSubchannel;
@@ -54,12 +55,12 @@ pub(crate) struct SubchannelSharing<T> {
     delegate: T,
     /// Routes work back into this policy's `work` method.  Everything that
     /// needs to touch `inner` from another thread goes through here instead.
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
     inner: Inner,
 }
 
 impl<T> SubchannelSharing<T> {
-    pub(crate) fn new(delegate: T, work_scheduler: Arc<dyn WorkScheduler>) -> Self {
+    pub(crate) fn new(delegate: T, work_scheduler: WorkScheduler) -> Self {
         Self {
             delegate,
             work_scheduler,
@@ -68,6 +69,25 @@ impl<T> SubchannelSharing<T> {
                 subchannels_int_to_ext: HashMap::new(),
             },
         }
+    }
+
+    /// Returns true if `work` is a state change of an internal subchannel.
+    ///
+    /// Internal subchannels report their updates to this policy's route, which
+    /// it shares with its delegate.  But the delegate only ever holds
+    /// SharedSubchannels, so an update for any other subchannel is this
+    /// policy's.
+    fn is_internal_update(&self, work: &Work) -> bool {
+        work.to() == self.work_scheduler.route()
+            && work
+                .data()
+                .and_then(|data| data.downcast_ref::<SubchannelUpdate>())
+                .is_some_and(|update| {
+                    update
+                        .subchannel
+                        .downcast_ref::<SharedSubchannel>()
+                        .is_none()
+                })
     }
 
     /// Translates a state change of an internal subchannel into one update per
@@ -137,16 +157,13 @@ struct InternalSubchannelEntry {
     state: SubchannelState,
     /// The external subchannels backed by this internal subchannel, along with
     /// the WorkScheduler used to deliver updates about each of them.
-    ext_subchannels: HashMap<WeakSubchannel, Arc<dyn WorkScheduler>>,
+    ext_subchannels: HashMap<WeakSubchannel, WorkScheduler>,
 }
 
+/// Work this policy schedules for itself, from SharedSubchannel::drop: an
+/// external subchannel backed by this internal subchannel was dropped.
 #[derive(Debug)]
-enum SharingWork {
-    /// A state change of an internal subchannel, from SubchannelUpdateForwarder.
-    InternalUpdate(SubchannelUpdate),
-    /// An external subchannel was dropped, from SharedSubchannel::drop.
-    Released(Arc<dyn Subchannel>),
-}
+struct Released(Arc<dyn Subchannel>);
 
 impl<T: LbPolicy> LbPolicy for SubchannelSharing<T> {
     type LbConfig = T::LbConfig;
@@ -166,19 +183,20 @@ impl<T: LbPolicy> LbPolicy for SubchannelSharing<T> {
             .resolver_update(update, config, &mut channel_controller)
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        // Handle the work this policy scheduled for itself.  Both kinds
-        // originate on arbitrary threads and are handled here so that `inner`
-        // is only ever touched from the channel's work loop.
-        let data = match data.map(|d| d.downcast::<SharingWork>()) {
-            Some(Ok(work)) => {
-                return match work {
-                    SharingWork::InternalUpdate(u) => self.deliver_subchannel_update(u),
-                    SharingWork::Released(sc) => self.release_subchannel(&sc),
-                };
-            }
-            Some(Err(data)) => Some(data),
-            None => None,
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        // This policy shares its route with its delegate, so it recognizes its
+        // own work by its payload.  Its own work originates on arbitrary threads
+        // and is handled here so that `inner` is only ever touched from the
+        // channel's work loop.
+        if self.is_internal_update(&work) {
+            let update = work
+                .downcast::<SubchannelUpdate>()
+                .expect("checked by is_internal_update");
+            return self.deliver_subchannel_update(update);
+        }
+        let work = match work.downcast::<Released>() {
+            Ok(Released(sc)) => return self.release_subchannel(&sc),
+            Err(work) => work,
         };
 
         // Everything else is intended for the delegate.
@@ -187,7 +205,7 @@ impl<T: LbPolicy> LbPolicy for SubchannelSharing<T> {
             work_scheduler: &self.work_scheduler,
             delegate: channel_controller,
         };
-        self.delegate.work(data, &mut channel_controller);
+        self.delegate.work(work, &mut channel_controller);
     }
 
     fn exit_idle(&mut self, channel_controller: &mut dyn ChannelController) {
@@ -205,7 +223,7 @@ struct SharedSubchannel {
     delegate: Arc<dyn Subchannel>,
     /// Routes work back into the SubchannelSharing policy, used to report that
     /// this subchannel has been dropped.
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
 }
 
 impl PartialEq for SharedSubchannel {
@@ -235,38 +253,7 @@ impl Drop for SharedSubchannel {
         // instead.  The cloned delegate identifies the entry to clean up, and
         // keeps the internal subchannel alive until that happens.
         self.work_scheduler
-            .schedule_work(Some(WorkData::new(SharingWork::Released(
-                self.delegate.clone(),
-            ))));
-    }
-}
-
-/// The WorkScheduler given to the channel for every internal subchannel.
-///
-/// The channel may call this from any thread, and even before `new_subchannel`
-/// has returned, i.e. before the subchannel has been registered.  So it does no
-/// work itself: it just asks for the update to be redelivered to the
-/// SubchannelSharing policy's `work` method, where the registration is
-/// guaranteed to be complete and the maps can be accessed without locking.
-#[derive(Debug)]
-struct SubchannelUpdateForwarder {
-    work_scheduler: Arc<dyn WorkScheduler>,
-}
-
-impl WorkScheduler for SubchannelUpdateForwarder {
-    fn schedule_work(&self, data: Option<WorkData>) {
-        let update = match data.map(|data| data.downcast::<SubchannelUpdate>()) {
-            Some(Ok(update)) => update,
-            other => {
-                debug_assert!(
-                    false,
-                    "subchannel scheduled work with {other:?}; expected a SubchannelUpdate"
-                );
-                return;
-            }
-        };
-        self.work_scheduler
-            .schedule_work(Some(WorkData::new(SharingWork::InternalUpdate(update))));
+            .schedule_work(Some(WorkData::new(Released(self.delegate.clone()))));
     }
 }
 
@@ -274,7 +261,7 @@ struct SharingChannelController<'a> {
     inner: &'a mut Inner,
     /// Routes work back into the SubchannelSharing policy.  Handed to every
     /// subchannel this controller creates.
-    work_scheduler: &'a Arc<dyn WorkScheduler>,
+    work_scheduler: &'a WorkScheduler,
     delegate: &'a mut dyn ChannelController,
 }
 
@@ -282,7 +269,7 @@ impl ChannelController for SharingChannelController<'_> {
     fn new_subchannel(
         &mut self,
         address: &Address,
-        work_scheduler: Arc<dyn WorkScheduler>,
+        work_scheduler: WorkScheduler,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         // Find the existing internal subchannel with this address, if any.
         let existing = self.inner.subchannels_by_address.get(address).cloned();
@@ -290,17 +277,14 @@ impl ChannelController for SharingChannelController<'_> {
         let (int_subchannel, new_state) = match existing {
             Some(int_subchannel) => (int_subchannel, None),
             None => {
-                // Create a new internal subchannel.  The channel may report a
-                // state for it before this call even returns, but that update
-                // is only queued by the SubchannelUpdateForwarder; it is not
+                // Create a new internal subchannel, whose updates come to this
+                // policy.  The channel may report a state for it before this
+                // call even returns, but that update is only queued; it is not
                 // processed until `work` is called, by which time the
                 // registration below has completed.
-                let (int_subchannel, state) = self.delegate.new_subchannel(
-                    address,
-                    Arc::new(SubchannelUpdateForwarder {
-                        work_scheduler: self.work_scheduler.clone(),
-                    }),
-                );
+                let (int_subchannel, state) = self
+                    .delegate
+                    .new_subchannel(address, self.work_scheduler.clone());
                 self.inner
                     .subchannels_by_address
                     .insert(address.clone(), int_subchannel.clone());
@@ -398,7 +382,7 @@ mod tests {
     use crate::client::load_balancing::test_utils::TestEnv;
     use crate::client::load_balancing::test_utils::TestEvent;
     use crate::client::load_balancing::test_utils::TestSubchannel;
-    use crate::client::load_balancing::test_utils::TestWorkScheduler;
+    use crate::client::load_balancing::test_utils::TestWorkQueue;
     use crate::client::load_balancing::test_utils::new_request_headers;
     use crate::client::load_balancing::test_utils::run_pending_work;
     use crate::client::name_resolution::ResolverUpdate;
@@ -444,7 +428,10 @@ mod tests {
             ..Default::default()
         });
 
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
         let internal_sc = env.expect_new_subchannel();
 
         let external_sc = sc_out.lock().unwrap().take().unwrap();
@@ -480,7 +467,10 @@ mod tests {
             ..Default::default()
         });
 
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
 
         // Confirm that only one new_subchannel was seen by the underlying
         // channel controller.
@@ -532,7 +522,10 @@ mod tests {
             ..Default::default()
         });
 
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
 
         // Verify that two new_subchannel calls occurred.
         env.expect_new_subchannel();
@@ -598,7 +591,10 @@ mod tests {
         });
 
         // The first call to work should create sc1 and sc2.
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
         env.expect_new_subchannel();
 
         let external_sc1 = sc_out1.lock().unwrap().take().unwrap();
@@ -649,7 +645,10 @@ mod tests {
 
         // Create a subchannel with the same address again and confirm that a
         // new underlying subchannel is created.
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
         env.expect_new_subchannel();
 
         let external_sc3 = sc_out3.lock().unwrap().take().unwrap();
@@ -693,7 +692,10 @@ mod tests {
             ..Default::default()
         });
 
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
         env.expect_new_subchannel();
 
         let external_sc1 = sc_out1.lock().unwrap().take().unwrap();
@@ -759,7 +761,10 @@ mod tests {
             ..Default::default()
         });
 
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
         env.expect_new_subchannel();
         let state = env.expect_picker_update();
 
@@ -808,7 +813,10 @@ mod tests {
         env.policy
             .resolver_update(update, &(Arc::new(()) as DynLbConfig), &mut env.tcc)
             .unwrap();
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
         env.policy.exit_idle(&mut env.tcc);
 
         assert_eq!(
@@ -823,7 +831,7 @@ mod tests {
     // new_subchannel.
     #[test]
     fn test_new_subchannel_state() {
-        type WorkFn = Box<dyn FnOnce(&mut dyn ChannelController, Arc<dyn WorkScheduler>) + Send>;
+        type WorkFn = Box<dyn FnOnce(&mut dyn ChannelController, WorkScheduler) + Send>;
         let (tx_work, rx_work) = mpsc::channel::<WorkFn>();
         // Wrap rx_work in a mutex to allow the stub work Fn() closure to access
         // it mutably.
@@ -860,7 +868,10 @@ mod tests {
                 *sc1_clone.lock().unwrap() = Some(sc);
             }))
             .unwrap();
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
         let int_sc = env.expect_new_subchannel();
 
         // Update the state to Connecting.
@@ -876,7 +887,10 @@ mod tests {
                 assert_eq!(state.connectivity_state, ConnectivityState::Connecting);
             }))
             .unwrap();
-        env.policy.work(None, &mut env.tcc); // execute the work above
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        ); // execute the work above
         env.run_work(); // When _sc is dropped a work item is produced; run it.
 
         // Update the state to Ready.
@@ -892,7 +906,10 @@ mod tests {
                 assert_eq!(state.connectivity_state, ConnectivityState::Ready);
             }))
             .unwrap();
-        env.policy.work(None, &mut env.tcc);
+        env.policy.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut env.tcc,
+        );
 
         assert!(
             rx_work.lock().unwrap().try_recv().is_err(),
@@ -911,7 +928,7 @@ mod tests {
         fn new_subchannel(
             &mut self,
             address: &Address,
-            work_scheduler: Arc<dyn WorkScheduler>,
+            work_scheduler: WorkScheduler,
         ) -> (Arc<dyn Subchannel>, SubchannelState) {
             let subchannel: Arc<dyn Subchannel> =
                 Arc::new(TestSubchannel::new_with_work_scheduler(
@@ -955,7 +972,7 @@ mod tests {
         let sc_out = Arc::new(Mutex::new(None));
         let sc_out_clone = sc_out.clone();
 
-        let work_scheduler = Arc::new(TestWorkScheduler { tx_work });
+        let work_scheduler = TestWorkQueue::new_scheduler(tx_work);
         let mock = StubPolicy::new(
             StubPolicyFuncs {
                 work: Some(Arc::new(move |data, work_item, cc| {
@@ -989,7 +1006,10 @@ mod tests {
 
         // Creates the subchannel; the controller reports its state before
         // new_subchannel returns.
-        sharing.work(None, &mut cc);
+        sharing.work(
+            crate::client::load_balancing::test_utils::root_work(None),
+            &mut cc,
+        );
 
         // That update must not have been dropped.
         run_pending_work(&mut sharing, &rx_work, &mut cc);

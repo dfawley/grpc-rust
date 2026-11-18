@@ -45,7 +45,7 @@ use crate::client::load_balancing::PickOptions;
 use crate::client::load_balancing::PickResult;
 use crate::client::load_balancing::Picker;
 use crate::client::load_balancing::QueuingPicker;
-use crate::client::load_balancing::WorkData;
+use crate::client::load_balancing::Work;
 use crate::client::load_balancing::WorkScheduler;
 use crate::client::load_balancing::subchannel::Subchannel;
 use crate::client::load_balancing::subchannel::SubchannelState;
@@ -109,7 +109,7 @@ pub(crate) fn reg() {
 }
 
 pub(crate) struct PickFirstPolicy {
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
     runtime: GrpcRuntime,
     connectivity_state: ConnectivityState,
 
@@ -603,8 +603,9 @@ impl LbPolicy for PickFirstPolicy {
         Ok(())
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        if let Some(data) = data {
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        // This is a leaf policy: all work is for it.
+        if let Some(data) = work.into_data() {
             // If data is set, it should be a subchannel update.
             match data.downcast::<SubchannelUpdate>() {
                 Ok(update) => {
@@ -649,7 +650,7 @@ struct Timer {
 
 impl Timer {
     /// Starts a new timer, returning it.
-    fn start(runtime: GrpcRuntime, work_scheduler: Arc<dyn WorkScheduler>) -> Self {
+    fn start(runtime: GrpcRuntime, work_scheduler: WorkScheduler) -> Self {
         let expired = Arc::new(AtomicBool::new(false));
         let expired_clone = expired.clone();
         let handle = runtime.clone().spawn(Box::pin(async move {
@@ -690,11 +691,11 @@ impl Picker for OneSubchannelPicker {
 #[derive(Debug)]
 struct IdlePicker {
     triggered_work: AtomicBool,
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
 }
 
 impl IdlePicker {
-    fn new(work_scheduler: Arc<dyn WorkScheduler>) -> Self {
+    fn new(work_scheduler: WorkScheduler) -> Self {
         Self {
             triggered_work: AtomicBool::new(false),
             work_scheduler,

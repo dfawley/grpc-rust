@@ -43,6 +43,7 @@ use std::sync::Arc;
 
 use crate::client::ConnectivityState;
 use crate::client::load_balancing::ChannelController;
+use crate::client::load_balancing::ChildId;
 use crate::client::load_balancing::DynLbPolicy;
 use crate::client::load_balancing::DynLbPolicyBuilder;
 use crate::client::load_balancing::LbPolicy;
@@ -51,7 +52,8 @@ use crate::client::load_balancing::LbPolicyOptions;
 use crate::client::load_balancing::LbState;
 use crate::client::load_balancing::Subchannel;
 use crate::client::load_balancing::SubchannelState;
-use crate::client::load_balancing::WorkData;
+use crate::client::load_balancing::Work;
+use crate::client::load_balancing::WorkRoute;
 use crate::client::load_balancing::WorkScheduler;
 use crate::client::name_resolution::ResolverUpdate;
 use crate::core::Address;
@@ -60,18 +62,20 @@ use crate::rt::GrpcRuntime;
 // An LbPolicy implementation that manages multiple children.
 #[derive(Debug)]
 pub struct ChildManager<T: Debug, B: LbPolicyBuilder = Arc<DynLbPolicyBuilder>> {
-    handle_to_child_idx: HashMap<ChildHandle, usize>,
+    id_to_child_idx: HashMap<ChildId, usize>,
     children: Vec<(T, Child<B::LbPolicy>)>,
     children_changed: bool,
     runtime: GrpcRuntime,
-    work_scheduler: Arc<dyn WorkScheduler>,
+    work_scheduler: WorkScheduler,
+    /// The ChildId to give the next new child.
+    next_child_id: u64,
 }
 
 /// A wrapper around a single child LB policy.
 ///
-/// `Child` wraps the [`WorkScheduler`] given to the child so that work items
-/// can be routed back to it, and exposes methods mirroring the [`LbPolicy`]
-/// API (though it does not implement the trait, as `work()` differs slightly).
+/// `Child` gives the child its own [`WorkRoute`] below its parent's, and
+/// exposes methods mirroring the [`LbPolicy`] API (though it does not
+/// implement the trait, as `work()` differs slightly).
 ///
 /// Pickers produced by the child are *not* forwarded to the
 /// [`ChannelController`] passed to each method.  Instead, the most recent one
@@ -85,38 +89,44 @@ pub struct ChildManager<T: Debug, B: LbPolicyBuilder = Arc<DynLbPolicyBuilder>> 
 pub struct Child<P: LbPolicy = Box<DynLbPolicy>> {
     name: &'static str,
     policy: P,
-    handle: ChildHandle,
+    id: ChildId,
+    /// The child's route: its parent's route plus `id`.
+    route: WorkRoute,
     state: LbState,
     updated: bool,
     suppress_resolution: bool,
 }
 
 impl<P: LbPolicy> Child<P> {
-    /// Creates a new child LB policy using the builder.
-    pub fn new<B>(builder: &B, options: LbPolicyOptions) -> Self
+    /// Creates a new child LB policy using the builder.  `options` are the
+    /// parent's; `id` identifies the child within the parent (see
+    /// [`ChildId`]).
+    pub fn new<B>(builder: &B, id: ChildId, options: LbPolicyOptions) -> Self
     where
         B: LbPolicyBuilder<LbPolicy = P> + ?Sized,
     {
-        Self::from_fn(builder.name(), options, |options| builder.build(options))
+        Self::from_fn(builder.name(), id, options, |options| {
+            builder.build(options)
+        })
     }
 
     /// Creates a new child LB policy using `build` to construct the policy from
-    /// the wrapped [`LbPolicyOptions`].
+    /// the child's [`LbPolicyOptions`].  `options` are the parent's; `id`
+    /// identifies the child within the parent (see [`ChildId`]).
     pub fn from_fn(
         name: &'static str,
+        id: ChildId,
         mut options: LbPolicyOptions,
         build: impl FnOnce(LbPolicyOptions) -> P,
     ) -> Self {
-        let handle = ChildHandle(Arc::new(()));
-        options.work_scheduler = Arc::new(ChildWorkScheduler {
-            work_scheduler: options.work_scheduler,
-            handle: handle.clone(),
-        });
+        options.work_scheduler = options.work_scheduler.child(id);
+        let route = options.work_scheduler.route().clone();
         let policy = build(options);
         Self {
             name,
             policy,
-            handle,
+            id,
+            route,
             state: LbState::initial(),
             updated: false,
             suppress_resolution: false,
@@ -126,6 +136,11 @@ impl<P: LbPolicy> Child<P> {
     /// Returns the name of the builder that created this child's policy.
     pub fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// Returns the id that identifies this child within its parent.
+    pub fn id(&self) -> ChildId {
+        self.id
     }
 
     /// Returns the most recent state produced by this child, or
@@ -158,26 +173,17 @@ impl<P: LbPolicy> Child<P> {
     }
 
     /// Calls [`LbPolicy::work`] on the child, recording any picker it produces,
-    /// if `data` was a work item scheduled by this child's [`WorkScheduler`].
-    /// Otherwise, returns `data` back to the caller.  The caller should ensure
-    /// the only possible [`WorkData`] passed is intended for a [`Child`] --
-    /// that is, it should handle any work items it produced before attempting
-    /// to pass it to a child.
+    /// if `work` is for this child or a policy below it.  Otherwise, returns
+    /// `work` back to the caller.
     pub fn try_work(
         &mut self,
-        data: WorkData,
+        work: Work,
         channel_controller: &mut dyn ChannelController,
-    ) -> Result<(), WorkData> {
-        debug_assert!(data.is::<ChildWorkItem>());
-        match data.downcast_ref::<ChildWorkItem>() {
-            Some(item) if item.handle == self.handle => {}
-            // This work item belongs to another child.
-            _ => return Err(data),
+    ) -> Result<(), Work> {
+        if !work.is_within(&self.route) {
+            return Err(work);
         }
-        let item = data
-            .downcast::<ChildWorkItem>()
-            .expect("checked by downcast_ref");
-        self.work_item(item.data, channel_controller);
+        self.work(work, channel_controller);
         Ok(())
     }
 
@@ -188,15 +194,11 @@ impl<P: LbPolicy> Child<P> {
         policy.exit_idle(&mut channel_controller);
     }
 
-    /// Calls work on the child with the unwrapped data from a work item known
-    /// to belong to it.
-    fn work_item(
-        &mut self,
-        data: Option<WorkData>,
-        channel_controller: &mut dyn ChannelController,
-    ) {
+    /// Calls work on the child with work known to be for it or a policy below
+    /// it.
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
         let (policy, mut channel_controller) = self.split(channel_controller);
-        policy.work(data, &mut channel_controller);
+        policy.work(work, &mut channel_controller);
     }
 
     /// Returns the child's policy along with a controller to pass to it that
@@ -240,13 +242,14 @@ where
 {
     /// Creates a new ChildManager LB policy.  shard_update is called whenever a
     /// resolver_update operation occurs.
-    pub fn new(runtime: GrpcRuntime, work_scheduler: Arc<dyn WorkScheduler>) -> Self {
+    pub fn new(runtime: GrpcRuntime, work_scheduler: WorkScheduler) -> Self {
         Self {
-            handle_to_child_idx: Default::default(),
+            id_to_child_idx: Default::default(),
             children: Default::default(),
             children_changed: false,
             runtime,
             work_scheduler,
+            next_child_id: 0,
         }
     }
 
@@ -316,8 +319,8 @@ where
             .map(|(id, child)| ((child.name(), id), child))
             .collect();
 
-        // Clear handle index map.
-        self.handle_to_child_idx.clear();
+        // Clear the id index map.
+        self.id_to_child_idx.clear();
 
         // Transfer children whose identifiers appear before and after the
         // update, and create new children.
@@ -325,16 +328,18 @@ where
             let k = (builder.name(), identifier);
             let child = old_children.remove(&k).unwrap_or_else(|| {
                 self.children_changed = true;
+                let id = ChildId(self.next_child_id);
+                self.next_child_id += 1;
                 Child::new(
                     &builder,
+                    id,
                     LbPolicyOptions {
                         work_scheduler: self.work_scheduler.clone(),
                         runtime: self.runtime.clone(),
                     },
                 )
             });
-            self.handle_to_child_idx
-                .insert(child.handle.clone(), self.children.len());
+            self.id_to_child_idx.insert(child.id, self.children.len());
             self.children.push((k.1, child));
         }
 
@@ -410,27 +415,20 @@ where
         }
     }
 
-    /// Calls work on the child that scheduled work via its work scheduler.
-    pub fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        let Some(data) = data else {
-            debug_assert!(false, "ChildManager::work called with None value");
+    /// Passes `work` to the child it is for (or a policy below it).  Work for
+    /// removed children is dropped.  The policy that owns the ChildManager
+    /// must handle any work for itself instead of passing it here.
+    pub fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        let Some(id) = work.next_hop(self.work_scheduler.route()) else {
+            debug_assert!(
+                false,
+                "ChildManager::work called with {work:?}, not for a child"
+            );
             return;
         };
-        let child_work_item = match data.downcast::<ChildWorkItem>() {
-            Ok(item) => item,
-            Err(data) => {
-                debug_assert!(
-                    false,
-                    "ChildManager::work called with {data:?}; expected ChildWorkItem"
-                );
-                return;
-            }
-        };
-        // Look up the child directly rather than offering the item to each
-        // child in turn.  Items for removed children are dropped.
-        if let Some(&child_idx) = self.handle_to_child_idx.get(&child_work_item.handle) {
+        if let Some(&child_idx) = self.id_to_child_idx.get(&id) {
             let (_, child) = &mut self.children[child_idx];
-            child.work_item(child_work_item.data, channel_controller);
+            child.work(work, channel_controller);
         }
     }
 
@@ -456,7 +454,7 @@ impl ChannelController for WrappedController<'_> {
     fn new_subchannel(
         &mut self,
         address: &Address,
-        work_scheduler: Arc<dyn WorkScheduler>,
+        work_scheduler: WorkScheduler,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         self.channel_controller
             .new_subchannel(address, work_scheduler)
@@ -471,45 +469,6 @@ impl ChannelController for WrappedController<'_> {
         if !self.suppress_resolution {
             self.channel_controller.request_resolution();
         }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct ChildHandle(Arc<()>);
-
-impl PartialEq for ChildHandle {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for ChildHandle {}
-
-impl std::hash::Hash for ChildHandle {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(&self.0).hash(state);
-    }
-}
-
-#[derive(Debug)]
-struct ChildWorkItem {
-    handle: ChildHandle,
-    data: Option<WorkData>,
-}
-
-#[derive(Debug)]
-struct ChildWorkScheduler {
-    work_scheduler: Arc<dyn WorkScheduler>, // The real work scheduler of the channel.
-    handle: ChildHandle,
-}
-
-impl WorkScheduler for ChildWorkScheduler {
-    fn schedule_work(&self, data: Option<WorkData>) {
-        let wrapped: Option<WorkData> = Some(WorkData::new(ChildWorkItem {
-            handle: self.handle.clone(),
-            data,
-        }));
-        self.work_scheduler.schedule_work(wrapped);
     }
 }
 
@@ -538,7 +497,7 @@ mod test {
     use crate::client::load_balancing::test_utils::TestChannelController;
     use crate::client::load_balancing::test_utils::TestEnv;
     use crate::client::load_balancing::test_utils::TestEvent;
-    use crate::client::load_balancing::test_utils::TestWorkScheduler;
+    use crate::client::load_balancing::test_utils::TestWorkQueue;
     use crate::client::name_resolution::Endpoint;
     use crate::client::name_resolution::ResolverUpdate;
     use crate::core::Address;
@@ -850,7 +809,7 @@ mod test {
 
         let names = [name1, name2];
         let mut child_manager =
-            ChildManager::new(default_runtime(), Arc::new(TestWorkScheduler { tx_work }));
+            ChildManager::new(default_runtime(), TestWorkQueue::new_scheduler(tx_work));
 
         // Request that child one requests work.
         let cfg = Arc::new(Mutex::new(HashMap::<&'static str, ()>::new())) as DynLbConfig;
@@ -871,20 +830,14 @@ mod test {
         });
         child_manager.update(updates.clone(), &mut tcc).unwrap();
 
-        let child1_handle = child_manager.children[0].1.handle.clone();
-        let child2_handle = child_manager.children[1].1.handle.clone();
+        let child1_id = child_manager.children[0].1.id();
+        let child2_id = child_manager.children[1].1.id();
+        let root = child_manager.work_scheduler.route().clone();
 
         // Confirm that child one has requested work.
         let data = rx_work.recv().unwrap();
-        // Validate data indicates the child to call.
-        {
-            let wrapped = data
-                .as_ref()
-                .unwrap()
-                .downcast_ref::<super::ChildWorkItem>()
-                .unwrap();
-            assert_eq!(wrapped.handle, child1_handle);
-        }
+        // Validate that the work is addressed to the child.
+        assert_eq!(data.next_hop(&root), Some(child1_id));
 
         // Perform the work call.
         child_manager.work(data, &mut tcc);
@@ -911,19 +864,13 @@ mod test {
         let mut child2_work = None;
 
         for work in works {
-            let handle = work
-                .as_ref()
-                .unwrap()
-                .downcast_ref::<super::ChildWorkItem>()
-                .unwrap()
-                .handle
-                .clone();
-            if handle == child1_handle {
+            let id = work.next_hop(&root);
+            if id == Some(child1_id) {
                 child1_work = Some(work);
-            } else if handle == child2_handle {
+            } else if id == Some(child2_id) {
                 child2_work = Some(work);
             } else {
-                panic!("unexpected child handle");
+                panic!("unexpected child id");
             }
         }
 

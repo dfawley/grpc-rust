@@ -36,7 +36,7 @@ use crate::client::load_balancing::LbConfigJson;
 use crate::client::load_balancing::LbPolicy;
 use crate::client::load_balancing::LbPolicyBuilder;
 use crate::client::load_balancing::LbPolicyOptions;
-use crate::client::load_balancing::WorkData;
+use crate::client::load_balancing::Work;
 use crate::client::name_resolution::ResolverUpdate;
 
 /// A registry to store and retrieve LB policies.  LB policies are indexed by
@@ -124,8 +124,8 @@ impl<T: LbPolicy> LbPolicy for DynAdapter<T> {
         self.0.resolver_update(update, config, channel_controller)
     }
 
-    fn work(&mut self, data: Option<WorkData>, channel_controller: &mut dyn ChannelController) {
-        self.0.work(data, channel_controller);
+    fn work(&mut self, work: Work, channel_controller: &mut dyn ChannelController) {
+        self.0.work(work, channel_controller);
     }
 
     fn exit_idle(&mut self, channel_controller: &mut dyn ChannelController) {
