@@ -290,19 +290,23 @@ impl LbConfigJson {
 pub trait ChannelController: Send + Sync {
     /// Creates a new subchannel and returns its current state.
     ///
-    /// Whenever the subchannel changes state, the channel calls
-    /// [`schedule_work`](WorkScheduler::schedule_work) on `work_scheduler`
-    /// with a [`SubchannelUpdate`](subchannel::SubchannelUpdate) describing the
-    /// new state.  Policies should generally pass the WorkScheduler they were
-    /// given in [`LbPolicyOptions`] so the update is routed back to them.
+    /// Whenever the subchannel changes state, a
+    /// [`SubchannelUpdate`](subchannel::SubchannelUpdate) describing the new
+    /// state is delivered as [`Work`] for the policy at `route`.  Policies
+    /// should generally pass the route of the WorkScheduler they were given in
+    /// [`LbPolicyOptions`] so the update is routed back to them.
     ///
-    /// Note that `work_scheduler` may be called before this method returns.
-    /// However, no update for the state returned by this method should be
-    /// expected.
+    /// Updates are delivered in a later call to `work`, never during this
+    /// call, and start from the state returned here.
+    ///
+    /// A parent that intercepts this call (by wrapping the ChannelController
+    /// it passes to its children) may also deliver updates for the subchannel
+    /// itself: `Work::new(route, data)` passed to its own child is routed down
+    /// to the policy at `route`, without the work queue.
     fn new_subchannel(
         &mut self,
         address: &Address,
-        work_scheduler: WorkScheduler,
+        route: WorkRoute,
     ) -> (Arc<dyn Subchannel>, SubchannelState);
 
     /// Provides a new snapshot of the LB policy's state to the channel.
