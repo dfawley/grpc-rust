@@ -35,13 +35,15 @@ use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 
-use crate::client::name_resolution::TCP_IP_NETWORK_TYPE;
+use crate::core::Address;
+use crate::core::TcpAddress;
 use crate::private::UnstableTrait;
 use crate::rt::BoxEndpoint;
 use crate::rt::BoxFuture;
@@ -56,8 +58,6 @@ use crate::rt::StreamEndpoint;
 use crate::rt::TaskHandle;
 use crate::rt::TcpOptions;
 use crate::rt::UnixSocketOptions;
-use crate::server::ListenerAddress;
-use crate::server::TcpAddress;
 
 #[derive(Debug, Default)]
 pub(crate) struct TokioRuntime {
@@ -154,10 +154,10 @@ impl Runtime for TokioRuntime {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| e.to_string())?;
-            let local_addr = TcpAddress(listener.local_addr().map_err(|e| e.to_string())?);
+            let local_address = TcpAddress(listener.local_addr().map_err(|e| e.to_string())?);
             Ok(Box::new(TokioTcpListener {
                 listener,
-                local_addr,
+                local_address,
             }) as Box<dyn EndpointListener>)
         })
     }
@@ -189,16 +189,15 @@ impl StreamEndpoint<TcpStream> {
         let peer_addr = stream.peer_addr().map_err(|err| err.to_string())?;
         Ok(StreamEndpoint::new(
             stream,
-            local_addr.to_string().into_boxed_str(),
-            peer_addr.to_string().into_boxed_str(),
-            TCP_IP_NETWORK_TYPE,
+            Arc::new(TcpAddress(local_addr)),
+            Arc::new(TcpAddress(peer_addr)),
         ))
     }
 }
 
 struct TokioTcpListener {
     listener: tokio::net::TcpListener,
-    local_addr: TcpAddress,
+    local_address: TcpAddress,
 }
 
 #[crate::async_trait]
@@ -206,22 +205,19 @@ impl EndpointListener for TokioTcpListener {
     async fn accept(&self) -> Result<Box<dyn GrpcEndpoint>, String> {
         loop {
             let (stream, peer_addr) = self.listener.accept().await.map_err(|e| e.to_string())?;
-            // Drop connections whose local address can't be read (e.g. reset
-            // by the peer) rather than reporting an empty local address.
             let Ok(local_addr) = stream.local_addr() else {
                 continue;
             };
             return Ok(Box::new(StreamEndpoint::new(
                 stream,
-                local_addr.to_string().into_boxed_str(),
-                peer_addr.to_string().into_boxed_str(),
-                TCP_IP_NETWORK_TYPE,
+                Arc::new(TcpAddress(local_addr)),
+                Arc::new(TcpAddress(peer_addr)),
             )));
         }
     }
 
-    fn local_addr(&self) -> &dyn ListenerAddress {
-        &self.local_addr
+    fn local_address(&self) -> &dyn Address {
+        &self.local_address
     }
 }
 

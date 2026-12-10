@@ -22,14 +22,13 @@
  *
  */
 
-use std::net::SocketAddr;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::async_trait;
 
-use crate::client::name_resolution::TCP_IP_NETWORK_TYPE;
-use crate::client::name_resolution::UNIX_NETWORK_TYPE;
+use crate::core::Address;
+use crate::core::TcpAddress;
+use crate::core::UnixAddress;
 use crate::credentials::ChannelCredentials;
 use crate::credentials::ProtocolInfo;
 use crate::credentials::SecurityInfo;
@@ -83,33 +82,25 @@ impl ValidateAuthority for LocalConnectionAuthorityValidator {
 /// Returns the security level for a local connection.
 /// It returns an error if a connection is not local.
 /// Refer to L62: https://github.com/grpc/proposal/blob/master/L62-core-call-credential-security-level.md
-fn security_level_for_endpoint(
-    peer_addr: &str,
-    network_type: &str,
-) -> Result<SecurityLevel, String> {
-    if network_type == TCP_IP_NETWORK_TYPE
-        && SocketAddr::from_str(peer_addr)
-            .map_err(|e| e.to_string())?
-            .ip()
-            .to_canonical()
-            .is_loopback()
+fn security_level_for_endpoint(peer_addr: &dyn Address) -> Result<SecurityLevel, String> {
+    if let Some(tcp) = peer_addr.downcast_ref::<TcpAddress>()
+        && tcp.0.ip().to_canonical().is_loopback()
     {
         return Ok(SecurityLevel::NoSecurity);
     }
-    if network_type == UNIX_NETWORK_TYPE {
+    if let Some(unix) = peer_addr.downcast_ref::<UnixAddress>() {
         // Abstract Unix sockets are not protected by file system permissions.
         // The application is responsible for authorizing connections via
         // SO_PEERCRED.
         // TODO: Consider increasing the security level once gRPC supports
         // SO_PEERCRED.
-        if peer_addr.starts_with("\0") {
+        if unix.as_abstract_name().is_some() {
             return Ok(SecurityLevel::NoSecurity);
         }
         return Ok(SecurityLevel::PrivacyAndIntegrity);
     }
     Err(format!(
-        "local credentials rejected connection to non-local address {}",
-        peer_addr
+        "local credentials rejected connection to non-local address {peer_addr}"
     ))
 }
 
@@ -123,8 +114,7 @@ impl ChannelCredentials for LocalChannelCredentials {
         _runtime: &GrpcRuntime,
         _token: private::UnstableToken,
     ) -> Result<HandshakeOutput, String> {
-        let security_level =
-            security_level_for_endpoint(source.get_peer_address(), source.get_network_type())?;
+        let security_level = security_level_for_endpoint(source.peer_address().as_ref())?;
         Ok(HandshakeOutput {
             endpoint: source,
             security_info: SecurityInfo::new(PROTOCOL_NAME).with_security_level(security_level),
@@ -164,8 +154,7 @@ impl ServerCredentials for LocalServerCredentials {
         _runtime: GrpcRuntime,
         _token: private::UnstableToken,
     ) -> Result<server::HandshakeOutput, String> {
-        let security_level =
-            security_level_for_endpoint(source.get_peer_address(), source.get_network_type())?;
+        let security_level = security_level_for_endpoint(source.peer_address().as_ref())?;
         Ok(server::HandshakeOutput {
             endpoint: source,
             security: SecurityInfo::new(PROTOCOL_NAME).with_security_level(security_level),
@@ -200,37 +189,57 @@ mod test {
     #[test]
     fn test_security_level_for_endpoint_success() {
         assert_eq!(
-            security_level_for_endpoint("127.0.0.1:8080", TCP_IP_NETWORK_TYPE),
+            security_level_for_endpoint(&TcpAddress("127.0.0.1:8080".parse().unwrap())),
             Ok(SecurityLevel::NoSecurity)
         );
         assert_eq!(
-            security_level_for_endpoint("[::1]:8080", TCP_IP_NETWORK_TYPE),
+            security_level_for_endpoint(&TcpAddress("[::1]:8080".parse().unwrap())),
             Ok(SecurityLevel::NoSecurity)
         );
         // Local TCP credentials assign NoSecurity to loopback connections,
         // including IPv4-mapped IPv6 loopback addresses observed on dual-stack
         // (`[::]`) listeners.
         assert_eq!(
-            security_level_for_endpoint("[::ffff:127.0.0.1]:8080", TCP_IP_NETWORK_TYPE),
+            security_level_for_endpoint(&TcpAddress("[::ffff:127.0.0.1]:8080".parse().unwrap())),
             Ok(SecurityLevel::NoSecurity)
         );
         assert_eq!(
-            security_level_for_endpoint("/file/path/name.sock", UNIX_NETWORK_TYPE),
+            security_level_for_endpoint(&UnixAddress::from_pathname("/file/path/name.sock")),
             Ok(SecurityLevel::PrivacyAndIntegrity)
         );
         assert_eq!(
-            security_level_for_endpoint("\0abstract-sock", UNIX_NETWORK_TYPE),
+            security_level_for_endpoint(&UnixAddress::unnamed()),
+            Ok(SecurityLevel::PrivacyAndIntegrity)
+        );
+        assert_eq!(
+            security_level_for_endpoint(&UnixAddress::from_abstract_name(b"abstract-sock")),
             Ok(SecurityLevel::NoSecurity)
         );
     }
 
     #[test]
     fn test_security_level_for_endpoint_failure() {
-        assert!(security_level_for_endpoint("192.168.1.1:8080", TCP_IP_NETWORK_TYPE).is_err());
         assert!(
-            security_level_for_endpoint("[::ffff:192.168.1.1]:8080", TCP_IP_NETWORK_TYPE).is_err()
+            security_level_for_endpoint(&TcpAddress("192.168.1.1:8080".parse().unwrap())).is_err()
         );
-        assert!(security_level_for_endpoint("invalid", TCP_IP_NETWORK_TYPE).is_err());
+        assert!(
+            security_level_for_endpoint(&TcpAddress("[::ffff:192.168.1.1]:8080".parse().unwrap()))
+                .is_err()
+        );
+
+        #[derive(Debug, PartialEq, Eq, Hash)]
+        struct UnknownAddress;
+        impl std::fmt::Display for UnknownAddress {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("unknown")
+            }
+        }
+        impl Address for UnknownAddress {
+            fn network(&self) -> &str {
+                "unknown"
+            }
+        }
+        assert!(security_level_for_endpoint(&UnknownAddress).is_err());
     }
 
     #[tokio::test]
@@ -274,8 +283,8 @@ mod test {
         // Verify data transfer.
         let (mut server_stream, _) = listener.accept().await.unwrap();
         assert_eq!(
-            endpoint.get_local_address(),
-            &server_stream.peer_addr().unwrap().to_string()
+            endpoint.local_address().downcast_ref::<TcpAddress>(),
+            Some(&TcpAddress(server_stream.peer_addr().unwrap()))
         );
         let test_data = b"hello grpc";
         server_stream.write_all(test_data).await.unwrap();

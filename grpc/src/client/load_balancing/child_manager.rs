@@ -454,7 +454,7 @@ struct WrappedController<'a> {
 impl ChannelController for WrappedController<'_> {
     fn new_subchannel(
         &mut self,
-        address: &Address,
+        address: &Arc<dyn Address>,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         self.channel_controller
@@ -606,12 +606,13 @@ mod test {
     fn create_n_endpoints_with_k_addresses(n: usize, k: usize) -> Vec<Endpoint> {
         let mut endpoints = Vec::with_capacity(n);
         for i in 0..n {
-            let mut addresses: Vec<Address> = Vec::with_capacity(k);
+            let mut addresses: Vec<Arc<dyn Address>> = Vec::with_capacity(k);
             for j in 0..k {
-                addresses.push(Address {
-                    address: format!("{}.{}.{}.{}:{}", i + 1, i + 1, i + 1, i + 1, j).into(),
-                    ..Default::default()
-                });
+                addresses.push(Arc::new(crate::core::TcpAddress(
+                    format!("{}.{}.{}.{}:{}", i + 1, i + 1, i + 1, i + 1, j)
+                        .parse()
+                        .unwrap(),
+                )));
             }
             endpoints.push(Endpoint {
                 addresses,

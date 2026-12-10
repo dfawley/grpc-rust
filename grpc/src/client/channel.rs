@@ -658,12 +658,12 @@ struct LbChannelController {
 impl load_balancing::ChannelController for LbChannelController {
     fn new_subchannel(
         &mut self,
-        address: &Address,
+        address: &Arc<dyn Address>,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         let transport = self
             .transport_registry
-            .get_transport(address.network_type)
+            .get_transport(address.network())
             .unwrap();
         (
             InternalSubchannel::new_arc(
@@ -1109,11 +1109,9 @@ mod tests {
         resolver
             .update(ResolverUpdate {
                 endpoints: Ok(vec![Endpoint {
-                    addresses: vec![Address {
-                        network_type: name_resolution::TCP_IP_NETWORK_TYPE,
-                        address: "127.0.0.1:1".to_string().into(),
-                        ..Default::default()
-                    }],
+                    addresses: vec![Arc::new(crate::core::TcpAddress(
+                        "127.0.0.1:1".parse().unwrap(),
+                    ))],
                     ..Default::default()
                 }]),
                 service_config: Ok(Some(

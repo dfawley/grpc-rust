@@ -54,11 +54,9 @@ use crate::client::load_balancing::subchannel::SubchannelUpdate;
 use crate::client::load_balancing::subchannel::private::Sealed;
 use crate::client::stream_util::FailingRecvStream;
 use crate::client::transport::ArcTransport;
-use crate::client::transport::ProxyOptions;
 use crate::client::transport::SecurityOpts;
 use crate::client::transport::Transport as _;
 use crate::client::transport::TransportOptions;
-use crate::client::transport::http_connect::HttpConnectHandshaker;
 use crate::core::Address;
 use crate::core::ConnectionInfo;
 use crate::credentials::call::CallCredentials;
@@ -258,13 +256,13 @@ impl Invoke for InternalSubchannel {
 }
 
 pub(crate) struct InternalSubchannel {
-    address: Address,
+    address: Arc<dyn Address>,
     data: Arc<Mutex<InternalSubchannelData>>,
     on_drop: Arc<Notify>,
 }
 
 struct InternalSubchannelData {
-    address: Address,
+    address: Arc<dyn Address>,
     state: InternalSubchannelState,
     work_scheduler: Arc<dyn WorkScheduler>,
     on_drop: Arc<Notify>,
@@ -296,8 +294,8 @@ impl InternalSubchannelData {
 impl Sealed for InternalSubchannel {}
 
 impl Subchannel for InternalSubchannel {
-    fn address(&self) -> Address {
-        self.address.clone()
+    fn address(&self) -> &Arc<dyn Address> {
+        &self.address
     }
 
     fn get_attribute_dyn(&self, _id: std::any::TypeId) -> Option<&dyn std::any::Any> {
@@ -342,20 +340,14 @@ impl InternalSubchannel {
     }
 
     pub(super) fn new_arc(
-        address: Address,
+        address: Arc<dyn Address>,
         transport: ArcTransport,
         backoff: Arc<dyn Backoff>,
         runtime: GrpcRuntime,
-        mut security_opts: SecurityOpts,
+        security_opts: SecurityOpts,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> Arc<dyn Subchannel> {
         let on_drop = Arc::new(Notify::new());
-        if let Some(proxy_opts) = ProxyOptions::from_addr(&address) {
-            security_opts.credentials = Arc::new(HttpConnectHandshaker::new(
-                security_opts.credentials,
-                proxy_opts,
-            ));
-        }
         let this = Arc::new_cyclic(|weak_self| Self {
             address: address.clone(),
             on_drop: on_drop.clone(),
@@ -377,8 +369,8 @@ impl InternalSubchannel {
         this
     }
 
-    pub(super) fn address(&self) -> Address {
-        self.address.clone()
+    pub(super) fn address(&self) -> &Arc<dyn Address> {
+        &self.address
     }
 }
 
@@ -413,7 +405,7 @@ fn begin_connecting_if_idle(data: Arc<Mutex<InternalSubchannelData>>) {
             }
             _ = on_drop.notified() => {
             }
-            result = transport_builder.connect(&address, runtime, &security_opts, &transport_opts) => {
+            result = transport_builder.connect(address.as_ref(), runtime, &security_opts, &transport_opts) => {
                     match result {
                         Ok((service, connection_info, disconnection_listener)) => {
                             move_to_ready(data, Arc::new(ReadyState{

@@ -157,7 +157,7 @@ pub(crate) mod private {
 pub trait Subchannel: private::Sealed + DynHash + DynPartialEq + Any + Send + Sync {
     /// Returns the address of the Subchannel.
     /// TODO: Consider whether this should really be public.
-    fn address(&self) -> Address;
+    fn address(&self) -> &Arc<dyn Address>;
 
     /// Returns the value of an attribute for this subchannel corresponding to
     /// the `id`, or `None` if no attribute exists for it.  Values returned here
@@ -252,7 +252,7 @@ impl Eq for WeakSubchannel {}
 pub trait ForwardingSubchannel: DynHash + DynPartialEq + Any + Send + Sync {
     fn delegate(&self) -> &Arc<dyn Subchannel>;
 
-    fn address(&self) -> Address {
+    fn address(&self) -> &Arc<dyn Address> {
         self.delegate().address()
     }
 
@@ -266,7 +266,7 @@ pub trait ForwardingSubchannel: DynHash + DynPartialEq + Any + Send + Sync {
 }
 
 impl<T: ForwardingSubchannel> Subchannel for T {
-    fn address(&self) -> Address {
+    fn address(&self) -> &Arc<dyn Address> {
         self.address()
     }
 

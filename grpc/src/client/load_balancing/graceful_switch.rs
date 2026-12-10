@@ -232,6 +232,7 @@ mod test {
     use crate::client::load_balancing::test_utils::TestEnv;
     use crate::client::load_balancing::test_utils::TestSubchannel;
     use crate::client::load_balancing::test_utils::reg_stub_policy;
+    use crate::client::load_balancing::test_utils::test_address;
     use crate::client::load_balancing::test_utils::{self};
     use crate::client::name_resolution::Endpoint;
     use crate::client::name_resolution::ResolverUpdate;
@@ -250,7 +251,7 @@ mod test {
 
     impl TestSubchannelList {
         fn new(
-            addresses: &Vec<Address>,
+            addresses: &[Arc<dyn Address>],
             channel_controller: &mut dyn ChannelController,
             work_scheduler: Arc<dyn WorkScheduler>,
         ) -> Self {
@@ -284,10 +285,7 @@ mod test {
         fn pick(&self, _options: PickOptions<'_>) -> PickResult {
             PickResult::Pick(Pick {
                 subchannel: Arc::new(TestSubchannel::new(
-                    Address {
-                        address: self.name.to_string().into(),
-                        ..Default::default()
-                    },
+                    test_address(self.name),
                     mpsc::channel().0,
                 )),
                 metadata: MetadataMap::new(),
@@ -377,7 +375,7 @@ mod test {
             let PickResult::Pick(pick) = pick else {
                 panic!("unexpected pick result: {:?}", pick);
             };
-            let received_address = &pick.subchannel.address().address.to_string();
+            let received_address = pick.subchannel.address().to_string();
             assert_eq!(received_address, name);
         }
     }
@@ -385,10 +383,7 @@ mod test {
     // Returns a single-endpoint list containing one address.
     fn endpoints_with_address(addr: &str) -> Vec<Endpoint> {
         vec![Endpoint {
-            addresses: vec![Address {
-                address: addr.to_string().into(),
-                ..Default::default()
-            }],
+            addresses: vec![test_address(addr)],
             ..Default::default()
         }]
     }

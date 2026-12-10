@@ -158,12 +158,11 @@ mod tests {
     use crate::client::boxed::BoxSendStream;
     use crate::client::interceptor::Intercept;
     use crate::client::name_resolution::Endpoint;
-    use crate::client::name_resolution::TCP_IP_NETWORK_TYPE;
     use crate::client::name_resolution::test_utils::FakeResolverBuilder;
     use crate::client::name_resolution::test_utils::FakeResolverHandle;
     use crate::client::test_util::ByteRecvMsg;
     use crate::client::test_util::ByteSendMsg;
-    use crate::core::Address;
+    use crate::core::TcpAddress;
     use crate::credentials::ChannelCredentials;
     use crate::credentials::LocalChannelCredentials;
     use crate::credentials::ProtocolInfo;
@@ -377,11 +376,7 @@ mod tests {
     fn update_for(addr: SocketAddr) -> ResolverUpdate {
         ResolverUpdate {
             endpoints: Ok(vec![Endpoint {
-                addresses: vec![Address {
-                    network_type: TCP_IP_NETWORK_TYPE,
-                    address: addr.to_string().into(),
-                    ..Default::default()
-                }],
+                addresses: vec![Arc::new(TcpAddress(addr))],
                 ..Default::default()
             }]),
             ..Default::default()

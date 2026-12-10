@@ -26,7 +26,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::fmt::Debug;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -54,8 +53,9 @@ use crate::client::load_balancing::subchannel::SubchannelState;
 use crate::client::load_balancing::subchannel::SubchannelUpdate;
 use crate::client::name_resolution::Endpoint;
 use crate::client::name_resolution::ResolverUpdate;
-use crate::client::name_resolution::TCP_IP_NETWORK_TYPE;
+use crate::client::transport::HttpProxyAddress;
 use crate::core::Address;
+use crate::core::TcpAddress;
 use crate::metadata::MetadataMap;
 use crate::rt::BoxedTaskHandle;
 use crate::rt::GrpcRuntime;
@@ -120,7 +120,7 @@ pub(crate) struct PickFirstPolicy {
     /// The subchannels for the current address list, in connection order. Once
     /// one is selected, only it is kept.
     subchannels: Vec<Arc<dyn Subchannel>>,
-    subchannel_states: HashMap<Address, SubchannelEntry>, // Cached states for all subchannels by address.
+    subchannel_states: HashMap<Arc<dyn Address>, SubchannelEntry>, // Cached states for all subchannels by address.
     selected: Option<Arc<dyn Subchannel>>,
     frontier_index: usize,
 
@@ -133,7 +133,7 @@ pub(crate) struct PickFirstPolicy {
 
     /// The address list from the latest resolver update. `exit_idle`
     /// connects using it, since no subchannels remain after a disconnect.
-    addresses: Vec<Address>,
+    addresses: Vec<Arc<dyn Address>>,
 
     /// Injectable shuffler for deterministic testing.
     shuffler: Arc<ShufflerFn>,
@@ -192,16 +192,17 @@ enum AddressFamily {
     Unknown,
 }
 
-impl From<&Address> for AddressFamily {
-    fn from(addr: &Address) -> Self {
-        if addr.network_type != TCP_IP_NETWORK_TYPE {
-            return Self::Unknown;
-        }
+impl From<&dyn Address> for AddressFamily {
+    fn from(addr: &dyn Address) -> Self {
+        let target: &dyn Address = match addr.downcast_ref::<HttpProxyAddress>() {
+            Some(proxy) => proxy.proxy_address().as_ref(),
+            None => addr,
+        };
         // An IPv4-mapped IPv6 address counts as IPv4, as in Go and Java.
-        match addr.address.parse::<SocketAddr>() {
-            Ok(sa) if sa.ip().to_canonical().is_ipv4() => Self::Ipv4,
-            Ok(_) => Self::Ipv6,
-            Err(_) => Self::Unknown,
+        match target.downcast_ref::<TcpAddress>() {
+            Some(tcp) if tcp.0.ip().to_canonical().is_ipv4() => Self::Ipv4,
+            Some(_) => Self::Ipv6,
+            None => Self::Unknown,
         }
     }
 }
@@ -209,14 +210,14 @@ impl From<&Address> for AddressFamily {
 impl PickFirstPolicy {
     fn rebuild_subchannels(
         &mut self,
-        new_addresses: Vec<Address>,
+        new_addresses: Vec<Arc<dyn Address>>,
         channel_controller: &mut dyn ChannelController,
     ) -> Option<Arc<dyn Subchannel>> {
         // Map existing subchannels by address.
-        let mut existing_subchannels: HashMap<Address, Arc<dyn Subchannel>> = self
+        let mut existing_subchannels: HashMap<Arc<dyn Address>, Arc<dyn Subchannel>> = self
             .subchannels
             .drain(..)
-            .map(|sc| (sc.address(), sc))
+            .map(|sc| (sc.address().clone(), sc))
             .collect();
 
         let mut new_subchannels = Vec::with_capacity(new_addresses.len());
@@ -393,7 +394,7 @@ impl PickFirstPolicy {
         if self.frontier_index >= self.subchannels.len() {
             let any_connecting = self.subchannels.iter().any(|sc| {
                 self.subchannel_states
-                    .get(&sc.address())
+                    .get(sc.address())
                     .is_some_and(|e| e.is_connecting())
             });
 
@@ -411,7 +412,7 @@ impl PickFirstPolicy {
                 for sc in &self.subchannels {
                     let is_idle = self
                         .subchannel_states
-                        .get(&sc.address())
+                        .get(sc.address())
                         .is_some_and(|e| e.state.connectivity_state == ConnectivityState::Idle);
                     if is_idle {
                         sc.connect();
@@ -434,10 +435,9 @@ impl PickFirstPolicy {
 
         while self.frontier_index < self.subchannels.len() {
             let sc = &self.subchannels[self.frontier_index];
-            let addr = sc.address();
             let state = self
                 .subchannel_states
-                .get(&addr)
+                .get(sc.address())
                 .map(|e| e.state.connectivity_state)
                 .expect("Expected non-None subchannel state");
 
@@ -485,7 +485,7 @@ impl PickFirstPolicy {
         // Only a subchannel that last reported IDLE is asked to connect. One
         // that is already CONNECTING is waited on without a new request
         // (gRFC A61).
-        if let Some(entry) = self.subchannel_states.get_mut(&sc.address())
+        if let Some(entry) = self.subchannel_states.get_mut(sc.address())
             && entry.state.connectivity_state == ConnectivityState::Idle
         {
             sc.connect();
@@ -521,7 +521,7 @@ impl PickFirstPolicy {
         mut endpoints: Vec<Endpoint>,
         config: &PickFirstConfig,
         channel_controller: &mut dyn ChannelController,
-    ) -> Vec<Address> {
+    ) -> Vec<Arc<dyn Address>> {
         // Shuffle endpoints if enabled.
         if config.shuffle_address_list {
             (self.shuffler)(&mut endpoints);
@@ -529,7 +529,7 @@ impl PickFirstPolicy {
 
         // Flatten and de-duplicate unique addresses in order.
         let mut seen = HashSet::new();
-        let unique_addresses: Vec<Address> = endpoints
+        let unique_addresses: Vec<Arc<dyn Address>> = endpoints
             .into_iter()
             .flat_map(|ep| ep.addresses)
             .filter(|addr| seen.insert(addr.clone()))
@@ -538,9 +538,9 @@ impl PickFirstPolicy {
         // Group the addresses by address family. Families are kept in order of
         // first appearance.
         let total = unique_addresses.len();
-        let mut families: Vec<(AddressFamily, VecDeque<Address>)> = Vec::new();
+        let mut families: Vec<(AddressFamily, VecDeque<Arc<dyn Address>>)> = Vec::new();
         for addr in unique_addresses {
-            let family = AddressFamily::from(&addr);
+            let family = AddressFamily::from(addr.as_ref());
             match families.iter_mut().find(|(f, _)| *f == family) {
                 Some((_, addrs)) => addrs.push_back(addr),
                 None => families.push((family, VecDeque::from([addr]))),
@@ -610,7 +610,7 @@ impl PickFirstPolicy {
 
         // Update the cache for all updates.
         self.subchannel_states.insert(
-            subchannel.address(),
+            subchannel.address().clone(),
             SubchannelEntry {
                 state: state.clone(),
                 connect_requested: false,
@@ -937,13 +937,13 @@ mod test {
     impl ChannelController for InitialStateController<'_> {
         fn new_subchannel(
             &mut self,
-            address: &Address,
+            address: &Arc<dyn Address>,
             work_scheduler: Arc<dyn WorkScheduler>,
         ) -> (Arc<dyn Subchannel>, SubchannelState) {
             let (sc, state) = self.tcc.new_subchannel(address, work_scheduler);
             let state = self
                 .initial_states
-                .get(&*address.address)
+                .get(address.to_string().as_str())
                 .cloned()
                 .unwrap_or(state);
             (sc, state)
@@ -958,17 +958,17 @@ mod test {
         }
     }
 
+    fn parse_test_addr(addr: &str) -> Arc<dyn Address> {
+        match addr.parse::<std::net::SocketAddr>() {
+            Ok(sa) => Arc::new(TcpAddress(sa)),
+            Err(_) => crate::client::load_balancing::test_utils::test_address(addr),
+        }
+    }
+
     // Creates an endpoint containing `addrs`, in order.
     fn endpoint(addrs: &[&str]) -> Endpoint {
         Endpoint {
-            addresses: addrs
-                .iter()
-                .map(|addr| Address {
-                    address: crate::byte_str::ByteStr::from(addr.to_string()),
-                    network_type: crate::client::name_resolution::TCP_IP_NETWORK_TYPE,
-                    ..Default::default()
-                })
-                .collect(),
+            addresses: addrs.iter().map(|addr| parse_test_addr(addr)).collect(),
             ..Default::default()
         }
     }
@@ -1002,8 +1002,12 @@ mod test {
     fn check_address_order(addrs: &[&str], want: &[&str]) {
         let mut env = new_env();
         env.send_resolver_update(create_endpoints(addrs)).unwrap();
-        env.expect_new_subchannels(want);
-        env.expect_connect_to(want[0]);
+        let expected: Vec<Arc<dyn Address>> = want.iter().map(|a| parse_test_addr(a)).collect();
+        for want_addr in &expected {
+            let sc = env.expect_new_subchannel();
+            assert_eq!(sc.address(), want_addr);
+        }
+        assert_eq!(&env.expect_connect(), &expected[0]);
         env.expect_queuing_picker();
         env.expect_no_events();
     }
@@ -1287,12 +1291,17 @@ mod test {
     }
 
     // An address of a network type other than TCP is not treated as an IP
-    // address for interleaving, even if it parses as one.
+    // address for interleaving, even if it formats like one.
     #[tokio::test(start_paused = true)]
     async fn test_pick_first_interleaving_non_tcp_network_type() {
         let mut env = new_env();
         let mut endpoints = create_endpoints(&["1.1.1.1:1", "2.2.2.2:2", "3.3.3.3:3"]);
-        endpoints[2].addresses[0].network_type = "custom";
+        endpoints[2].addresses[0] = Arc::new(
+            crate::client::load_balancing::test_utils::TestAddress::with_network(
+                "custom",
+                "3.3.3.3:3",
+            ),
+        );
         env.send_resolver_update(endpoints).unwrap();
         // 3.3.3.3:3 is not in the IPv4 family, so it is interleaved with the
         // IPv4 addresses instead of following them.
@@ -1308,12 +1317,20 @@ mod test {
     async fn test_pick_first_duplicate_de_duplication() {
         let mut env = new_env();
 
-        // Create endpoints with duplicates. The addresses are not TCP, so this
-        // also checks that every non-TCP address survives the interleaving.
-        let mut endpoints = vec![endpoint(&["addr1", "addr1"]), endpoint(&["addr2", "addr1"])];
-        for addr in endpoints.iter_mut().flat_map(|ep| ep.addresses.iter_mut()) {
-            addr.network_type = crate::client::name_resolution::UNIX_NETWORK_TYPE;
-        }
+        // Create endpoints with duplicates. The addresses are Unix sockets, so
+        // this also checks that every non-TCP address survives interleaving.
+        let unix1: Arc<dyn Address> = Arc::new(crate::core::UnixAddress::from_pathname("addr1"));
+        let unix2: Arc<dyn Address> = Arc::new(crate::core::UnixAddress::from_pathname("addr2"));
+        let endpoints = vec![
+            Endpoint {
+                addresses: vec![unix1.clone(), unix1.clone()],
+                ..Default::default()
+            },
+            Endpoint {
+                addresses: vec![unix2, unix1],
+                ..Default::default()
+            },
+        ];
 
         env.send_resolver_update(endpoints).unwrap();
 
@@ -1499,27 +1516,52 @@ mod test {
         env.expect_no_events();
     }
 
-    // This test is meant to validate that if a new address with different
-    // attributes is sent as part of a resolver update, the policy treats it as
-    // a different address and creates a new subchannel for it, rather than
-    // ignoring it as a duplicate.
+    // Validates that if a new address with different metadata (e.g. an
+    // HttpProxyAddress wrapping the same proxy IP with different ProxyOptions)
+    // is sent as part of a resolver update, the policy treats it as a distinct
+    // address and creates a new subchannel for it rather than reusing the old
+    // one.
     #[tokio::test(start_paused = true)]
-    async fn test_pick_first_address_update_with_attributes() {
-        let addr = "addr1";
+    async fn test_pick_first_address_update_with_distinct_metadata() {
         let mut env = new_env();
-        let scs = env.simulate_connection(&[addr]);
+        let proxy_ip = parse_test_addr("127.0.0.1:8080");
+        let addr_a: Arc<dyn Address> = Arc::new(HttpProxyAddress::new(
+            proxy_ip.clone(),
+            Arc::new(crate::client::transport::ProxyOptions::new(
+                "svc-a.example.com:443".to_string(),
+                None,
+            )),
+        ));
+        let addr_b: Arc<dyn Address> = Arc::new(HttpProxyAddress::new(
+            proxy_ip,
+            Arc::new(crate::client::transport::ProxyOptions::new(
+                "svc-b.example.com:443".to_string(),
+                None,
+            )),
+        ));
 
-        // Push same address but with attributes.
-        let mut endpoint_updated = endpoint(&[addr]);
-        endpoint_updated.addresses[0].attributes =
-            crate::attributes::Attributes::new().add("metadata_value".to_string());
+        env.send_resolver_update(vec![Endpoint {
+            addresses: vec![addr_a.clone()],
+            ..Default::default()
+        }])
+        .unwrap();
+        let sc_a = env.expect_new_subchannel();
+        assert_eq!(sc_a.address(), &addr_a);
+        assert_eq!(&env.expect_connect(), &addr_a);
+        env.expect_queuing_picker();
 
-        env.send_resolver_update(vec![endpoint_updated]).unwrap();
+        // Push same proxy IP but with different ProxyOptions.
+        env.send_resolver_update(vec![Endpoint {
+            addresses: vec![addr_b.clone()],
+            ..Default::default()
+        }])
+        .unwrap();
 
-        // This should be a different subchannel due to different attributes.
-        let sc = env.expect_new_subchannel_for(addr);
-        assert_ne!(sc.address(), scs[0].address());
-        env.expect_connect_to(addr);
+        // This should be a different subchannel due to different address data.
+        let sc_b = env.expect_new_subchannel();
+        assert_eq!(sc_b.address(), &addr_b);
+        assert_ne!(sc_b.address(), sc_a.address());
+        assert_eq!(&env.expect_connect(), &addr_b);
         env.expect_no_events();
     }
 

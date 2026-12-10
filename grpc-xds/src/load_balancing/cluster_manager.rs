@@ -563,7 +563,7 @@ mod tests {
     impl ChannelController for MockChannelController {
         fn new_subchannel(
             &mut self,
-            _address: &Address,
+            _address: &Arc<dyn Address>,
             _work_scheduler: Arc<dyn WorkScheduler>,
         ) -> (Arc<dyn Subchannel>, SubchannelState) {
             unimplemented!()

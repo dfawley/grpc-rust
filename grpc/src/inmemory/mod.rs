@@ -41,8 +41,6 @@ use tokio::sync::oneshot;
 
 use crate::StatusCodeError;
 use crate::StatusError;
-use crate::attributes::Attributes;
-use crate::byte_str::ByteStr;
 use crate::client::CallOptions;
 use crate::client::Invoke;
 use crate::client::RecvStream as ClientRecvStream;
@@ -106,12 +104,18 @@ enum InMemoryResponseStreamItem {
     Headers(ServerResponseHeaders),
     Message(Box<dyn Buf + Send + Sync>),
 }
-#[derive(Debug)]
-struct InMemoryListenerAddress {
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct InMemoryAddress {
     id: String,
 }
 
-impl crate::server::ListenerAddress for InMemoryListenerAddress {
+impl std::fmt::Display for InMemoryAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "inmemory:{}", self.id)
+    }
+}
+
+impl Address for InMemoryAddress {
     fn network(&self) -> &str {
         "inmemory"
     }
@@ -124,7 +128,7 @@ pub struct InMemoryListener {
 
 struct InMemoryListenerInner {
     id: String,
-    addr: InMemoryListenerAddress,
+    addr: InMemoryAddress,
     r: TokioMutex<mpsc::Receiver<InMemoryServerCall>>,
     close_notify: Arc<Notify>,
     drop_notify: Arc<Notify>,
@@ -151,7 +155,7 @@ impl InMemoryListener {
         listeners.insert(id.clone(), s);
         Self {
             inner: Arc::new(InMemoryListenerInner {
-                addr: InMemoryListenerAddress { id: id.clone() },
+                addr: InMemoryAddress { id: id.clone() },
                 id,
                 r: TokioMutex::new(r),
                 close_notify: Arc::new(Notify::new()),
@@ -198,7 +202,7 @@ impl Listener for InMemoryListener {
         }
     }
 
-    fn local_addr(&self) -> &dyn crate::server::ListenerAddress {
+    fn local_address(&self) -> &dyn Address {
         &self.inner.addr
     }
 }
@@ -430,7 +434,7 @@ impl Transport for InMemoryTransport {
 
     async fn connect(
         &self,
-        address: &Address,
+        address: &dyn Address,
         _runtime: GrpcRuntime,
         _security_opts: &SecurityOpts,
         _options: &TransportOptions,
@@ -442,7 +446,10 @@ impl Transport for InMemoryTransport {
         ),
         String,
     > {
-        let target = &*address.address;
+        let inmem = address
+            .downcast_ref::<InMemoryAddress>()
+            .ok_or_else(|| format!("expected InMemoryAddress, got {address:?}"))?;
+        let target = &inmem.id;
         let listeners = LISTENERS.lock().unwrap();
         let s = listeners
             .get(target)
@@ -452,12 +459,9 @@ impl Transport for InMemoryTransport {
         let (closed_tx, closed_rx) = oneshot::channel();
         let sec_info =
             SecurityInfo::new("inmemory").with_security_level(SecurityLevel::PrivacyAndIntegrity);
-        let local_address = Address {
-            network_type: address.network_type,
-            address: ByteStr::default(),
-            attributes: Attributes::new(),
-        };
-        let connection_info = ConnectionInfo::new(local_address, address.clone(), sec_info);
+        let local_address: Arc<dyn Address> = Arc::new(InMemoryAddress { id: String::new() });
+        let remote_address: Arc<dyn Address> = Arc::new(inmem.clone());
+        let connection_info = ConnectionInfo::new(local_address, remote_address, sec_info);
         let conn = InMemoryConnection {
             s: s.clone(),
             closed_tx: Some(closed_tx),
@@ -499,11 +503,7 @@ impl Resolver for InMemoryResolver {
             .ids
             .iter()
             .map(|id| Endpoint {
-                addresses: vec![Address {
-                    network_type: "inmemory",
-                    address: crate::byte_str::ByteStr::from(id.clone()),
-                    ..Default::default()
-                }],
+                addresses: vec![Arc::new(InMemoryAddress { id: id.clone() })],
                 ..Default::default()
             })
             .collect();
@@ -579,10 +579,10 @@ mod tests {
     }
 
     #[test]
-    fn in_memory_listener_local_addr() {
+    fn in_memory_listener_local_address() {
         use crate::server::Listener;
         let listener = InMemoryListener::new();
-        let addr = listener.local_addr();
+        let addr = listener.local_address();
         assert_eq!(addr.network(), "inmemory");
         let debug = format!("{addr:?}");
         assert!(

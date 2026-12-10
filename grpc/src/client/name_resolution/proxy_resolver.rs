@@ -37,6 +37,7 @@ use crate::client::name_resolution::ResolverUpdate;
 use crate::client::name_resolution::Target;
 use crate::client::name_resolution::dns;
 use crate::client::service_config::ParseResult;
+use crate::client::transport::HttpProxyAddress;
 use crate::client::transport::ProxyOptions;
 use crate::credentials::common::Authority;
 
@@ -221,7 +222,10 @@ impl ChannelController for InterceptingController<'_> {
         if let Ok(endpoints) = &mut update.endpoints {
             for endpoint in endpoints {
                 for address in &mut endpoint.addresses {
-                    ProxyOptions::add_to_addr(address, self.proxy_options.clone());
+                    *address = Arc::new(HttpProxyAddress::new(
+                        address.clone(),
+                        self.proxy_options.clone(),
+                    ));
                 }
             }
         }
@@ -261,11 +265,10 @@ mod tests {
     use http::HeaderValue;
 
     use super::*;
-    use crate::attributes::Attributes;
-    use crate::byte_str::ByteStr;
     use crate::client::name_resolution::test_utils::TestChannelController;
     use crate::client::name_resolution::test_utils::TestWorkScheduler;
     use crate::core::Address;
+    use crate::core::TcpAddress;
     use crate::private::UnstableToken;
     use crate::rt;
     use crate::rt::GrpcEndpoint;
@@ -351,11 +354,7 @@ mod tests {
 
     impl ResolverBuilder for MockResolverBuilder {
         fn build(&self, _target: &Target, options: ResolverOptions) -> Box<dyn Resolver> {
-            let addr = Address {
-                network_type: "tcp",
-                address: ByteStr::from(DIRECT_ADDRESS.to_string()),
-                attributes: Attributes::new(),
-            };
+            let addr: Arc<dyn Address> = Arc::new(TcpAddress(DIRECT_ADDRESS.parse().unwrap()));
             NopResolver::new_with_addr(addr, options)
         }
 
@@ -373,7 +372,7 @@ mod tests {
         dns_ips: Vec<IpAddr>,
         matcher: Option<&Matcher>,
         child_builder: Arc<dyn ResolverBuilder>,
-    ) -> Vec<Address> {
+    ) -> Vec<Arc<dyn Address>> {
         let builder = Builder { child_builder };
 
         let target: Target = target_uri.parse().unwrap();
@@ -413,10 +412,14 @@ mod tests {
         target_uri: &str,
         dns_ips: Vec<IpAddr>,
         matcher: Option<&Matcher>,
-    ) -> Vec<Address> {
+    ) -> Vec<Arc<dyn Address>> {
         let child_builder = Arc::new(MockResolverBuilder {});
         run_resolver_and_get_addresses_with_builder(target_uri, dns_ips, matcher, child_builder)
             .await
+    }
+
+    fn proxy_from_addr(addr: &Arc<dyn Address>) -> Option<&HttpProxyAddress> {
+        addr.downcast_ref::<HttpProxyAddress>()
     }
 
     #[tokio::test]
@@ -431,8 +434,20 @@ mod tests {
                 .await;
 
         assert_eq!(addresses.len(), 2);
-        assert_eq!(&*addresses[0].address, "127.0.0.1:8080");
-        assert_eq!(&*addresses[1].address, "[::1]:8080");
+        assert_eq!(
+            proxy_from_addr(&addresses[0])
+                .unwrap()
+                .proxy_address()
+                .to_string(),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            proxy_from_addr(&addresses[1])
+                .unwrap()
+                .proxy_address()
+                .to_string(),
+            "[::1]:8080"
+        );
 
         let mut expected_header = HeaderValue::from_static("Basic dXNlcjpwYXNzd29yZA==");
         expected_header.set_sensitive(true);
@@ -440,7 +455,9 @@ mod tests {
             ProxyOptions::new("target.example.com:443".to_string(), Some(expected_header));
 
         for address in &addresses {
-            let proxy_opts = ProxyOptions::from_addr(address).expect("ProxyOptions not found");
+            let proxy_opts = proxy_from_addr(address)
+                .expect("HttpProxyAddress not found")
+                .options();
             assert_eq!(proxy_opts, &expected_proxy_opts);
         }
     }
@@ -460,8 +477,8 @@ mod tests {
         .await;
 
         assert_eq!(addresses.len(), 1);
-        assert_eq!(&*addresses[0].address, DIRECT_ADDRESS);
-        assert!(ProxyOptions::from_addr(&addresses[0]).is_none());
+        assert_eq!(addresses[0].to_string(), DIRECT_ADDRESS);
+        assert!(proxy_from_addr(&addresses[0]).is_none());
     }
 
     #[tokio::test]
@@ -478,7 +495,9 @@ mod tests {
         .await;
 
         assert_eq!(addresses.len(), 1);
-        let proxy_opts = ProxyOptions::from_addr(&addresses[0]).expect("ProxyOptions not found");
+        let proxy_opts = proxy_from_addr(&addresses[0])
+            .expect("HttpProxyAddress not found")
+            .options();
         assert_eq!(
             proxy_opts,
             &ProxyOptions::new("xn--tst-qla.example.com:443".to_string(), None)
@@ -548,9 +567,9 @@ mod tests {
             run_resolver_and_get_addresses("dns:///target.example.com", dns_ips(), Some(&matcher))
                 .await;
         assert_eq!(addresses.len(), 1);
-        assert_eq!(&*addresses[0].address, DIRECT_ADDRESS);
+        assert_eq!(addresses[0].to_string(), DIRECT_ADDRESS);
         assert!(
-            ProxyOptions::from_addr(&addresses[0]).is_none(),
+            proxy_from_addr(&addresses[0]).is_none(),
             "HTTP proxy should not match HTTPS destinations"
         );
 
@@ -563,10 +582,10 @@ mod tests {
             run_resolver_and_get_addresses("dns:///target.example.com", dns_ips(), Some(&matcher))
                 .await;
         assert_eq!(addresses.len(), 1);
-        assert_eq!(&*addresses[0].address, "127.0.0.1:8080");
+        let proxy = proxy_from_addr(&addresses[0]).expect("HttpProxyAddress not found");
+        assert_eq!(proxy.proxy_address().to_string(), "127.0.0.1:8080");
         let expected_proxy_opts = ProxyOptions::new("target.example.com:443".to_string(), None);
-        let proxy_opts = ProxyOptions::from_addr(&addresses[0]).expect("ProxyOptions not found");
-        assert_eq!(proxy_opts, &expected_proxy_opts);
+        assert_eq!(proxy.options(), &expected_proxy_opts);
 
         // Case 3: https proxy and no proxy are configured.
         let matcher = Matcher::builder()
@@ -579,18 +598,18 @@ mod tests {
             run_resolver_and_get_addresses("dns:///target.example.com", dns_ips(), Some(&matcher))
                 .await;
         assert_eq!(addresses.len(), 1);
-        assert_eq!(&*addresses[0].address, DIRECT_ADDRESS);
-        assert!(ProxyOptions::from_addr(&addresses[0]).is_none());
+        assert_eq!(addresses[0].to_string(), DIRECT_ADDRESS);
+        assert!(proxy_from_addr(&addresses[0]).is_none());
 
         // Target B: other.example.com (NOT matched by no_proxy) -> should proxy
         let addresses =
             run_resolver_and_get_addresses("dns:///other.example.com", dns_ips(), Some(&matcher))
                 .await;
         assert_eq!(addresses.len(), 1);
-        assert_eq!(&*addresses[0].address, "127.0.0.1:8080");
+        let proxy = proxy_from_addr(&addresses[0]).expect("HttpProxyAddress not found");
+        assert_eq!(proxy.proxy_address().to_string(), "127.0.0.1:8080");
         let expected_proxy_opts = ProxyOptions::new("other.example.com:443".to_string(), None);
-        let proxy_opts = ProxyOptions::from_addr(&addresses[0]).expect("ProxyOptions not found");
-        assert_eq!(proxy_opts, &expected_proxy_opts);
+        assert_eq!(proxy.options(), &expected_proxy_opts);
     }
 
     #[tokio::test]
@@ -603,8 +622,8 @@ mod tests {
         .await;
 
         assert_eq!(addresses.len(), 1);
-        assert_eq!(&*addresses[0].address, DIRECT_ADDRESS);
-        assert!(ProxyOptions::from_addr(&addresses[0]).is_none());
+        assert_eq!(addresses[0].to_string(), DIRECT_ADDRESS);
+        assert!(proxy_from_addr(&addresses[0]).is_none());
     }
 
     #[tokio::test]
@@ -619,12 +638,12 @@ mod tests {
         .await;
 
         assert_eq!(addresses.len(), 1);
-        assert_eq!(&*addresses[0].address, "[::1]:8080");
+        let proxy = proxy_from_addr(&addresses[0]).expect("HttpProxyAddress not found");
+        assert_eq!(proxy.proxy_address().to_string(), "[::1]:8080");
 
         let expected_proxy_opts = ProxyOptions::new("target.example.com:443".to_string(), None);
 
-        let proxy_opts = ProxyOptions::from_addr(&addresses[0]).expect("ProxyOptions not found");
-        assert_eq!(proxy_opts, &expected_proxy_opts);
+        assert_eq!(proxy.options(), &expected_proxy_opts);
     }
 
     #[tokio::test]
@@ -641,12 +660,12 @@ mod tests {
         .await;
 
         assert_eq!(addresses.len(), 1);
-        assert_eq!(&*addresses[0].address, "127.0.0.1:8080");
+        let proxy = proxy_from_addr(&addresses[0]).expect("HttpProxyAddress not found");
+        assert_eq!(proxy.proxy_address().to_string(), "127.0.0.1:8080");
 
         let expected_proxy_opts = ProxyOptions::new("[::1]:443".to_string(), None);
 
-        let proxy_opts = ProxyOptions::from_addr(&addresses[0]).expect("ProxyOptions not found");
-        assert_eq!(proxy_opts, &expected_proxy_opts);
+        assert_eq!(proxy.options(), &expected_proxy_opts);
     }
 
     struct CustomAuthorityBuilder {
@@ -655,11 +674,7 @@ mod tests {
 
     impl ResolverBuilder for CustomAuthorityBuilder {
         fn build(&self, _target: &Target, options: ResolverOptions) -> Box<dyn Resolver> {
-            let addr = Address {
-                network_type: "tcp",
-                address: ByteStr::from(DIRECT_ADDRESS.to_string()),
-                attributes: Attributes::new(),
-            };
+            let addr: Arc<dyn Address> = Arc::new(TcpAddress(DIRECT_ADDRESS.parse().unwrap()));
             NopResolver::new_with_addr(addr, options)
         }
 
@@ -700,7 +715,9 @@ mod tests {
         let expected_proxy_opts =
             ProxyOptions::new("custom.authority.example.com:1234".to_string(), None);
 
-        let proxy_opts = ProxyOptions::from_addr(&addresses[0]).expect("ProxyOptions not found");
+        let proxy_opts = proxy_from_addr(&addresses[0])
+            .expect("HttpProxyAddress not found")
+            .options();
         assert_eq!(proxy_opts, &expected_proxy_opts);
     }
 }

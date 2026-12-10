@@ -346,7 +346,7 @@ pub trait ChannelController: Send + Sync {
     /// expected.
     fn new_subchannel(
         &mut self,
-        address: &Address,
+        address: &Arc<dyn Address>,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> (Arc<dyn Subchannel>, SubchannelState);
 
