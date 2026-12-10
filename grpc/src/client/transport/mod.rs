@@ -33,6 +33,7 @@ use crate::async_trait;
 use crate::client::Invoke;
 use crate::client::boxed::BoxInvoker;
 use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
 use crate::credentials::ChannelCredentials;
 use crate::credentials::client::ClientHandshakeInfo;
@@ -85,7 +86,7 @@ pub(crate) trait Transport: Sync {
 
     async fn connect(
         &self,
-        address: &dyn Address,
+        address: &ArcAddress,
         runtime: GrpcRuntime,
         security_opts: &SecurityOpts,
         opts: &TransportOptions,
@@ -106,7 +107,7 @@ pub(crate) trait Transport: Sync {
 trait DynTransport: Send + Sync {
     async fn dyn_connect(
         &self,
-        address: &dyn Address,
+        address: &ArcAddress,
         runtime: GrpcRuntime,
         security_opts: &SecurityOpts,
         opts: &TransportOptions,
@@ -126,7 +127,7 @@ trait DynTransport: Send + Sync {
 impl<T: Transport> DynTransport for T {
     async fn dyn_connect(
         &self,
-        address: &dyn Address,
+        address: &ArcAddress,
         runtime: GrpcRuntime,
         security_opts: &SecurityOpts,
         opts: &TransportOptions,
@@ -169,7 +170,7 @@ impl Transport for ArcTransport {
 
     async fn connect(
         &self,
-        address: &dyn Address,
+        address: &ArcAddress,
         runtime: GrpcRuntime,
         security_opts: &SecurityOpts,
         opts: &TransportOptions,
@@ -231,23 +232,10 @@ impl ProxyOptions {
 }
 
 /// An [`Address`] that connects to a target via an HTTP `CONNECT` proxy.
-#[derive(Debug, Clone, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct HttpProxyAddress {
-    proxy_address: Arc<dyn Address>,
+    proxy_address: ArcAddress,
     options: Arc<ProxyOptions>,
-}
-
-impl PartialEq for HttpProxyAddress {
-    fn eq(&self, other: &Self) -> bool {
-        self.proxy_address.as_ref() == other.proxy_address.as_ref() && self.options == other.options
-    }
-}
-
-impl std::hash::Hash for HttpProxyAddress {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.proxy_address.as_ref().hash(state);
-        self.options.hash(state);
-    }
 }
 
 impl HttpProxyAddress {
@@ -255,7 +243,7 @@ impl HttpProxyAddress {
     pub(crate) const NETWORK: &str = "http-connect";
 
     /// Wraps `proxy_address` with HTTP `CONNECT` proxy `options`.
-    pub(crate) fn new(proxy_address: Arc<dyn Address>, options: Arc<ProxyOptions>) -> Self {
+    pub(crate) fn new(proxy_address: ArcAddress, options: Arc<ProxyOptions>) -> Self {
         Self {
             proxy_address,
             options,
@@ -263,7 +251,7 @@ impl HttpProxyAddress {
     }
 
     /// Returns the underlying proxy server address.
-    pub(crate) fn proxy_address(&self) -> &Arc<dyn Address> {
+    pub(crate) fn proxy_address(&self) -> &ArcAddress {
         &self.proxy_address
     }
 

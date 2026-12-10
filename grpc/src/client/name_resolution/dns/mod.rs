@@ -48,6 +48,7 @@ use crate::client::name_resolution::backoff::BackoffConfig;
 use crate::client::name_resolution::backoff::DEFAULT_EXPONENTIAL_CONFIG;
 use crate::client::name_resolution::backoff::ExponentialBackoff;
 use crate::client::name_resolution::global_registry;
+use crate::core::ArcAddress;
 use crate::core::TcpAddress;
 use crate::rt::BoxedTaskHandle;
 use crate::rt::{self};
@@ -272,7 +273,7 @@ impl Resolver for DnsResolver {
                 let endpoints: Vec<_> = addrs
                     .iter()
                     .map(|a| Endpoint {
-                        addresses: vec![Arc::new(TcpAddress(*a))],
+                        addresses: vec![ArcAddress::new(TcpAddress(*a))],
                         ..Default::default()
                     })
                     .collect();
@@ -370,5 +371,8 @@ fn parse_host_port(host_and_port: &str, default_port: u16) -> Result<Option<Host
 }
 
 fn nop_resolver_for_ip(ip: IpAddr, port: u16, options: ResolverOptions) -> Box<dyn Resolver> {
-    NopResolver::new_with_addr(Arc::new(TcpAddress(SocketAddr::new(ip, port))), options)
+    NopResolver::new_with_addr(
+        ArcAddress::new(TcpAddress(SocketAddr::new(ip, port))),
+        options,
+    )
 }

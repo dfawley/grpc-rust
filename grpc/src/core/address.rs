@@ -23,12 +23,14 @@
  */
 
 use std::any::Any;
+use std::any::TypeId;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 mod sealed {
     use std::any::Any;
@@ -36,6 +38,10 @@ mod sealed {
     use std::hash::Hash;
     use std::hash::Hasher;
 
+    #[diagnostic::on_unimplemented(
+        message = "`{Self}` must implement `PartialEq`, `Eq`, and `Hash` to be an `Address`",
+        label = "add `#[derive(PartialEq, Eq, Hash)]` to `{Self}`"
+    )]
     pub trait DynEqHash: Any {
         fn dyn_eq(&self, other: &dyn Any) -> bool;
         fn dyn_hash(&self, state: &mut dyn Hasher);
@@ -56,31 +62,18 @@ mod sealed {
 /// A network address used across gRPC clients, servers, listeners, and
 /// [`ConnectionInfo`](super::ConnectionInfo).
 ///
-/// All implementations provide a network type via [`network`](Self::network),
-/// a human-readable representation via [`Display`](fmt::Display), structural
-/// equality and hashing (via [`Eq`] and [`Hash`], which are automatically
-/// bridged onto `dyn Address`), and downcasting to concrete address types via
-/// `downcast_ref`.
+/// Implementations must be `PartialEq + Eq + Hash` (typically derived), which
+/// gives every [`ArcAddress`] structural equality and hashing.  Two addresses
+/// of different concrete types never compare equal.  All implementations also
+/// provide a human-readable representation via [`Display`](fmt::Display).
+///
+/// Addresses are passed around type-erased as [`ArcAddress`]; use
+/// [`ArcAddress::downcast_ref`] to access the concrete type.
 ///
 /// This is analogous to Go's `net.Addr` interface.
-pub trait Address:
-    sealed::DynEqHash + fmt::Debug + fmt::Display + Any + Send + Sync + 'static
-{
+pub trait Address: sealed::DynEqHash + fmt::Debug + fmt::Display + Send + Sync + 'static {
     /// Returns the network type (e.g. `"tcp"`, `"unix"`, `"inmemory"`).
     fn network(&self) -> &str;
-}
-
-impl dyn Address {
-    /// Downcasts this address to a concrete type `T`, if its underlying type
-    /// matches `T`.
-    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
-        (self as &dyn Any).downcast_ref()
-    }
-
-    /// Returns `true` if the underlying concrete type of this address is `T`.
-    pub fn is<T: 'static>(&self) -> bool {
-        (self as &dyn Any).is::<T>()
-    }
 }
 
 impl PartialEq for dyn Address + '_ {
@@ -94,6 +87,99 @@ impl Eq for dyn Address + '_ {}
 impl Hash for dyn Address + '_ {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.dyn_hash(state);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ArcAddress
+// ---------------------------------------------------------------------------
+
+/// A type-erased, cheaply cloneable [`Address`].
+///
+/// `ArcAddress` implements `Eq` and `Hash` by delegating to the underlying
+/// address, so it may be used directly as a map key.  `Debug` and `Display`
+/// are also delegated to the underlying address.
+#[derive(Clone)]
+pub struct ArcAddress(Arc<dyn Address>);
+
+impl ArcAddress {
+    /// Wraps `address` in an `ArcAddress`.
+    pub fn new(address: impl Address) -> Self {
+        Self(Arc::new(address))
+    }
+
+    /// Converts a shared `address` into an `ArcAddress` without allocating.
+    pub fn from_arc(address: Arc<dyn Address>) -> Self {
+        Self(address)
+    }
+
+    /// Returns a reference to the underlying address if its concrete type is
+    /// `T`.
+    pub fn downcast_ref<T: Address>(&self) -> Option<&T> {
+        (&*self.0 as &dyn Any).downcast_ref()
+    }
+
+    /// Returns the network type of the underlying address (see
+    /// [`Address::network`]).
+    pub fn network(&self) -> &str {
+        self.0.network()
+    }
+
+    /// Returns `true` if the concrete type of the underlying address is `T`.
+    pub fn is<T: Address>(&self) -> bool {
+        self.address_type_id() == TypeId::of::<T>()
+    }
+
+    /// Returns the [`TypeId`] of the underlying address's concrete type.
+    pub(crate) fn address_type_id(&self) -> TypeId {
+        (&*self.0 as &dyn Any).type_id()
+    }
+}
+
+impl<T: Address> From<T> for ArcAddress {
+    fn from(address: T) -> Self {
+        Self::new(address)
+    }
+}
+
+impl From<Arc<dyn Address>> for ArcAddress {
+    fn from(address: Arc<dyn Address>) -> Self {
+        Self::from_arc(address)
+    }
+}
+
+impl AsRef<dyn Address> for ArcAddress {
+    fn as_ref(&self) -> &dyn Address {
+        &*self.0
+    }
+}
+
+// `PartialEq` can't be derived for a field of type `Arc<dyn Trait>`
+// (rust-lang/rust#31740), and deriving only `Hash` would trigger
+// `clippy::derived_hash_with_manual_eq`.
+impl PartialEq for ArcAddress {
+    fn eq(&self, other: &Self) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+impl Eq for ArcAddress {}
+
+impl Hash for ArcAddress {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl fmt::Debug for ArcAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl fmt::Display for ArcAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&*self.0, f)
     }
 }
 
@@ -297,7 +383,6 @@ mod tests {
     use std::collections::HashMap;
     use std::collections::hash_map::DefaultHasher;
     use std::net::SocketAddr;
-    use std::sync::Arc;
 
     use super::*;
 
@@ -325,15 +410,27 @@ mod tests {
     fn tcp_address_downcast() {
         let addr: SocketAddr = "[::1]:443".parse().unwrap();
         let tcp = TcpAddress(addr);
-        let trait_obj: &dyn Address = &tcp;
-        assert!(trait_obj.is::<TcpAddress>());
-        assert!(!trait_obj.is::<UnixAddress>());
-        assert_eq!(trait_obj.downcast_ref::<TcpAddress>(), Some(&tcp));
-        assert_eq!(trait_obj.downcast_ref::<UnixAddress>(), None);
-
-        // Also via Arc<dyn Address> deref.
-        let arc: Arc<dyn Address> = Arc::new(tcp);
+        let arc = ArcAddress::new(tcp);
+        assert_eq!(arc.network(), "tcp");
+        assert!(arc.is::<TcpAddress>());
+        assert!(!arc.is::<UnixAddress>());
         assert_eq!(arc.downcast_ref::<TcpAddress>(), Some(&tcp));
+        assert_eq!(arc.downcast_ref::<UnixAddress>(), None);
+        assert_eq!(arc.address_type_id(), TypeId::of::<TcpAddress>());
+
+        // Converting from an existing Arc does not re-wrap.
+        let raw: Arc<dyn Address> = Arc::new(tcp);
+        let from_arc = ArcAddress::from_arc(raw);
+        assert_eq!(from_arc.downcast_ref::<TcpAddress>(), Some(&tcp));
+        assert_eq!(from_arc, arc);
+    }
+
+    #[test]
+    fn arc_address_delegates_display_and_debug() {
+        let tcp = TcpAddress("127.0.0.1:8080".parse().unwrap());
+        let arc = ArcAddress::from(tcp);
+        assert_eq!(arc.to_string(), tcp.to_string());
+        assert_eq!(format!("{arc:?}"), format!("{tcp:?}"));
     }
 
     // -- UnixAddress --
@@ -349,10 +446,9 @@ mod tests {
         assert!(format!("{addr:?}").contains("/tmp/grpc.sock"));
         assert_eq!(addr.to_path_buf().unwrap(), PathBuf::from("/tmp/grpc.sock"));
 
-        let trait_obj: &dyn Address = &addr;
+        let arc = ArcAddress::new(addr);
         assert_eq!(
-            trait_obj
-                .downcast_ref::<UnixAddress>()
+            arc.downcast_ref::<UnixAddress>()
                 .and_then(|u| u.as_pathname()),
             Some(Path::new("/tmp/grpc.sock"))
         );
@@ -408,19 +504,19 @@ mod tests {
         assert!(addr.is_unnamed());
     }
 
-    // -- Dynamic Eq and Hash --
+    // -- Eq and Hash --
 
     #[test]
-    fn dyn_address_eq_hash_and_hashmap_lookup() {
-        let a1: Arc<dyn Address> = Arc::new(TcpAddress("127.0.0.1:8080".parse().unwrap()));
-        let a2: Arc<dyn Address> = Arc::new(TcpAddress("127.0.0.1:8080".parse().unwrap()));
-        let a3: Arc<dyn Address> = Arc::new(TcpAddress("127.0.0.1:8081".parse().unwrap()));
-        let unix: Arc<dyn Address> = Arc::new(UnixAddress::from_pathname("127.0.0.1:8080"));
+    fn arc_address_eq_hash_and_hashmap_lookup() {
+        let a1 = ArcAddress::new(TcpAddress("127.0.0.1:8080".parse().unwrap()));
+        let a2 = ArcAddress::new(TcpAddress("127.0.0.1:8080".parse().unwrap()));
+        let a3 = ArcAddress::new(TcpAddress("127.0.0.1:8081".parse().unwrap()));
+        let unix = ArcAddress::new(UnixAddress::from_pathname("127.0.0.1:8080"));
 
-        assert_eq!(&a1, &a2);
+        assert_eq!(a1, a2);
         assert_eq!(hash_of(&a1), hash_of(&a2));
-        assert_ne!(&a1, &a3);
-        assert_ne!(&a1, &unix);
+        assert_ne!(a1, a3);
+        assert_ne!(a1, unix);
 
         // Two distinct concrete types with identical inner values are not equal
         // and produce distinct hashes (due to TypeId inclusion).
@@ -450,20 +546,17 @@ mod tests {
             }
         }
 
-        let ca: Arc<dyn Address> = Arc::new(CustomA("same".into()));
-        let cb: Arc<dyn Address> = Arc::new(CustomB("same".into()));
-        assert_ne!(&ca, &cb);
+        let ca = ArcAddress::new(CustomA("same".into()));
+        let cb = ArcAddress::new(CustomB("same".into()));
+        assert_ne!(ca, cb);
         assert_ne!(hash_of(&ca), hash_of(&cb));
 
-        let mut map: HashMap<Arc<dyn Address>, &str> = HashMap::new();
+        let mut map: HashMap<ArcAddress, &str> = HashMap::new();
         map.insert(a1.clone(), "tcp-8080");
         map.insert(unix.clone(), "unix");
         map.insert(ca.clone(), "custom-a");
 
-        // Lookup by &Arc<dyn Address> and by &dyn Address via Borrow.
         assert_eq!(map.get(&a2), Some(&"tcp-8080"));
-        let raw_ref: &dyn Address = &TcpAddress("127.0.0.1:8080".parse().unwrap());
-        assert_eq!(map.get(raw_ref), Some(&"tcp-8080"));
         assert_eq!(map.get(&a3), None);
         assert_eq!(map.get(&cb), None);
     }

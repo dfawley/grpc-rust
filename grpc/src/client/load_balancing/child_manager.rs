@@ -54,7 +54,7 @@ use crate::client::load_balancing::SubchannelState;
 use crate::client::load_balancing::WorkData;
 use crate::client::load_balancing::WorkScheduler;
 use crate::client::name_resolution::ResolverUpdate;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::rt::GrpcRuntime;
 
 // An LbPolicy implementation that manages multiple children.
@@ -454,7 +454,7 @@ struct WrappedController<'a> {
 impl ChannelController for WrappedController<'_> {
     fn new_subchannel(
         &mut self,
-        address: &Arc<dyn Address>,
+        address: &ArcAddress,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         self.channel_controller
@@ -540,7 +540,7 @@ mod test {
     use crate::client::name_resolution::Endpoint;
     use crate::client::name_resolution::ResolverUpdate;
     use crate::client::name_resolution::ResolverUpdateAttributes;
-    use crate::core::Address;
+    use crate::core::ArcAddress;
     use crate::rt::test_runtime;
 
     // Constructs the test environment for ChildManager tests, registering a
@@ -606,9 +606,9 @@ mod test {
     fn create_n_endpoints_with_k_addresses(n: usize, k: usize) -> Vec<Endpoint> {
         let mut endpoints = Vec::with_capacity(n);
         for i in 0..n {
-            let mut addresses: Vec<Arc<dyn Address>> = Vec::with_capacity(k);
+            let mut addresses: Vec<ArcAddress> = Vec::with_capacity(k);
             for j in 0..k {
-                addresses.push(Arc::new(crate::core::TcpAddress(
+                addresses.push(ArcAddress::new(crate::core::TcpAddress(
                     format!("{}.{}.{}.{}:{}", i + 1, i + 1, i + 1, i + 1, j)
                         .parse()
                         .unwrap(),

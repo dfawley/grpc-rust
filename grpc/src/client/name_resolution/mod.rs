@@ -45,7 +45,7 @@ use crate::attributes::Attributes;
 use crate::attributes::RawAttributes;
 use crate::client::service_config::ParseResult;
 use crate::client::service_config::ServiceConfig;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::rt::GrpcRuntime;
 
 mod backoff;
@@ -375,7 +375,7 @@ impl ResolverUpdate {
 #[non_exhaustive]
 pub struct Endpoint {
     /// Addresses contains a list of addresses used to access this endpoint.
-    pub addresses: Vec<Arc<dyn Address>>,
+    pub addresses: Vec<ArcAddress>,
 
     /// Attributes contains arbitrary data about this endpoint intended for
     /// consumption by the LB policy.
@@ -416,7 +416,7 @@ impl NopResolver {
         })
     }
 
-    fn new_with_addr(addr: Arc<dyn Address>, options: ResolverOptions) -> Box<dyn Resolver> {
+    fn new_with_addr(addr: ArcAddress, options: ResolverOptions) -> Box<dyn Resolver> {
         options.work_scheduler.schedule_work();
         Box::new(NopResolver {
             update: Some(ResolverUpdate {

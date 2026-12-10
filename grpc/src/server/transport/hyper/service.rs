@@ -227,7 +227,7 @@ mod tests {
     use hyper::service::Service as HyperService;
 
     use super::*;
-    use crate::core::Address;
+    use crate::core::ArcAddress;
     use crate::core::TcpAddress;
     use crate::credentials::SecurityInfo;
     use crate::credentials::SecurityLevel;
@@ -250,7 +250,7 @@ mod tests {
     use crate::status::StatusError;
 
     fn test_grpc_service(handler: Arc<dyn DynHandle>) -> HyperGrpcService {
-        let addr: Arc<dyn Address> = Arc::new(TcpAddress("127.0.0.1:50051".parse().unwrap()));
+        let addr = ArcAddress::new(TcpAddress("127.0.0.1:50051".parse().unwrap()));
         let connection_info = ConnectionInfo::new(
             addr.clone(),
             addr,

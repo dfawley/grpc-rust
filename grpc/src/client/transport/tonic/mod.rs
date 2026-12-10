@@ -69,7 +69,7 @@ use crate::client::transport::TransportOptions;
 use crate::client::transport::http_connect::HttpConnectHandshaker;
 use crate::client::transport::registry::GLOBAL_TRANSPORT_REGISTRY;
 use crate::codec::BufCodec;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
 use crate::core::RecvMessage;
 use crate::core::SendMessage;
@@ -111,7 +111,7 @@ type ConnectFuture = BoxFuture<'static, Result<Box<dyn GrpcEndpoint>, String>>;
 /// Opens a byte stream to `address`, which must be a [`TcpAddress`] or a
 /// [`UnixAddress`].
 fn connect_stream(
-    address: &dyn Address,
+    address: &ArcAddress,
     runtime: &GrpcRuntime,
     opts: &TransportOptions,
 ) -> Result<ConnectFuture, String> {
@@ -411,7 +411,7 @@ impl Transport for TransportBuilder {
 
     async fn connect(
         &self,
-        address: &dyn Address,
+        address: &ArcAddress,
         runtime: GrpcRuntime,
         security_info: &SecurityOpts,
         opts: &TransportOptions,
@@ -450,10 +450,10 @@ impl Transport for TransportBuilder {
 
         // Proxied addresses are dialed at the proxy, and the proxy's tunnel is
         // established as part of the credentials handshake.
-        let (stream_address, credentials): (&dyn Address, Arc<dyn ChannelCredentials>) =
+        let (stream_address, credentials): (&ArcAddress, Arc<dyn ChannelCredentials>) =
             match address.downcast_ref::<HttpProxyAddress>() {
                 Some(proxy) => (
-                    proxy.proxy_address().as_ref(),
+                    proxy.proxy_address(),
                     Arc::new(HttpConnectHandshaker::new(
                         security_info.credentials.clone(),
                         proxy.options(),

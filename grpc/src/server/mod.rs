@@ -52,7 +52,7 @@ use std::time::Instant;
 use tokio::sync::watch;
 
 use crate::async_trait;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
 use crate::core::RecvMessage;
 use crate::core::SendMessage;
@@ -147,7 +147,7 @@ pub trait Listener: sealed::Sealed {
     async fn accept(&self, token: SealedToken) -> Result<Self::Transport, String>;
 
     /// Returns the address this listener is bound to.
-    fn local_address(&self) -> &dyn Address;
+    fn local_address(&self) -> &ArcAddress;
 }
 
 /// A connection accepted by a [`Listener`] that can serve RPCs.
@@ -725,6 +725,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::core::Address;
     use crate::core::TcpAddress;
     use crate::core::test_connection_info;
     use crate::credentials::LocalServerCredentials;
@@ -1007,8 +1008,10 @@ mod tests {
                 .ok_or_else(|| "mock listener closed".to_string())
         }
 
-        fn local_address(&self) -> &dyn Address {
-            &MockAddress
+        fn local_address(&self) -> &ArcAddress {
+            static ADDR: std::sync::LazyLock<ArcAddress> =
+                std::sync::LazyLock::new(|| ArcAddress::new(MockAddress));
+            &ADDR
         }
     }
 
@@ -1264,8 +1267,10 @@ mod tests {
                 Err("simulated listener accept error".to_string())
             }
 
-            fn local_address(&self) -> &dyn Address {
-                &MockAddress
+            fn local_address(&self) -> &ArcAddress {
+                static ADDR: std::sync::LazyLock<ArcAddress> =
+                    std::sync::LazyLock::new(|| ArcAddress::new(MockAddress));
+                &ADDR
             }
         }
 

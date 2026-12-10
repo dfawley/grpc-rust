@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use crate::async_trait;
 
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::TcpAddress;
 use crate::core::UnixAddress;
 use crate::credentials::ChannelCredentials;
@@ -82,7 +82,7 @@ impl ValidateAuthority for LocalConnectionAuthorityValidator {
 /// Returns the security level for a local connection.
 /// It returns an error if a connection is not local.
 /// Refer to L62: https://github.com/grpc/proposal/blob/master/L62-core-call-credential-security-level.md
-fn security_level_for_endpoint(peer_addr: &dyn Address) -> Result<SecurityLevel, String> {
+fn security_level_for_endpoint(peer_addr: &ArcAddress) -> Result<SecurityLevel, String> {
     if let Some(tcp) = peer_addr.downcast_ref::<TcpAddress>()
         && tcp.0.ip().to_canonical().is_loopback()
     {
@@ -114,7 +114,7 @@ impl ChannelCredentials for LocalChannelCredentials {
         _runtime: &GrpcRuntime,
         _token: private::UnstableToken,
     ) -> Result<HandshakeOutput, String> {
-        let security_level = security_level_for_endpoint(source.peer_address().as_ref())?;
+        let security_level = security_level_for_endpoint(source.peer_address())?;
         Ok(HandshakeOutput {
             endpoint: source,
             security_info: SecurityInfo::new(PROTOCOL_NAME).with_security_level(security_level),
@@ -154,7 +154,7 @@ impl ServerCredentials for LocalServerCredentials {
         _runtime: GrpcRuntime,
         _token: private::UnstableToken,
     ) -> Result<server::HandshakeOutput, String> {
-        let security_level = security_level_for_endpoint(source.peer_address().as_ref())?;
+        let security_level = security_level_for_endpoint(source.peer_address())?;
         Ok(server::HandshakeOutput {
             endpoint: source,
             security: SecurityInfo::new(PROTOCOL_NAME).with_security_level(security_level),
@@ -175,6 +175,7 @@ mod test {
     use tokio::net::TcpStream;
 
     use super::*;
+    use crate::core::Address;
     use crate::credentials::ChannelCredentials;
     use crate::credentials::SecurityLevel;
     use crate::credentials::ServerCredentials;
@@ -186,46 +187,45 @@ mod test {
     use crate::rt::StreamEndpoint;
     use crate::rt::TcpOptions;
 
+    fn level(addr: impl Address) -> Result<SecurityLevel, String> {
+        security_level_for_endpoint(&ArcAddress::new(addr))
+    }
+
     #[test]
     fn test_security_level_for_endpoint_success() {
         assert_eq!(
-            security_level_for_endpoint(&TcpAddress("127.0.0.1:8080".parse().unwrap())),
+            level(TcpAddress("127.0.0.1:8080".parse().unwrap())),
             Ok(SecurityLevel::NoSecurity)
         );
         assert_eq!(
-            security_level_for_endpoint(&TcpAddress("[::1]:8080".parse().unwrap())),
+            level(TcpAddress("[::1]:8080".parse().unwrap())),
             Ok(SecurityLevel::NoSecurity)
         );
         // Local TCP credentials assign NoSecurity to loopback connections,
         // including IPv4-mapped IPv6 loopback addresses observed on dual-stack
         // (`[::]`) listeners.
         assert_eq!(
-            security_level_for_endpoint(&TcpAddress("[::ffff:127.0.0.1]:8080".parse().unwrap())),
+            level(TcpAddress("[::ffff:127.0.0.1]:8080".parse().unwrap())),
             Ok(SecurityLevel::NoSecurity)
         );
         assert_eq!(
-            security_level_for_endpoint(&UnixAddress::from_pathname("/file/path/name.sock")),
+            level(UnixAddress::from_pathname("/file/path/name.sock")),
             Ok(SecurityLevel::PrivacyAndIntegrity)
         );
         assert_eq!(
-            security_level_for_endpoint(&UnixAddress::unnamed()),
+            level(UnixAddress::unnamed()),
             Ok(SecurityLevel::PrivacyAndIntegrity)
         );
         assert_eq!(
-            security_level_for_endpoint(&UnixAddress::from_abstract_name(b"abstract-sock")),
+            level(UnixAddress::from_abstract_name(b"abstract-sock")),
             Ok(SecurityLevel::NoSecurity)
         );
     }
 
     #[test]
     fn test_security_level_for_endpoint_failure() {
-        assert!(
-            security_level_for_endpoint(&TcpAddress("192.168.1.1:8080".parse().unwrap())).is_err()
-        );
-        assert!(
-            security_level_for_endpoint(&TcpAddress("[::ffff:192.168.1.1]:8080".parse().unwrap()))
-                .is_err()
-        );
+        assert!(level(TcpAddress("192.168.1.1:8080".parse().unwrap())).is_err());
+        assert!(level(TcpAddress("[::ffff:192.168.1.1]:8080".parse().unwrap())).is_err());
 
         #[derive(Debug, PartialEq, Eq, Hash)]
         struct UnknownAddress;
@@ -239,7 +239,7 @@ mod test {
                 "unknown"
             }
         }
-        assert!(security_level_for_endpoint(&UnknownAddress).is_err());
+        assert!(level(UnknownAddress).is_err());
     }
 
     #[tokio::test]

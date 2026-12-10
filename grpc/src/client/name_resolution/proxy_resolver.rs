@@ -39,6 +39,7 @@ use crate::client::name_resolution::dns;
 use crate::client::service_config::ParseResult;
 use crate::client::transport::HttpProxyAddress;
 use crate::client::transport::ProxyOptions;
+use crate::core::ArcAddress;
 use crate::credentials::common::Authority;
 
 static MATCHER: LazyLock<Option<Matcher>> = LazyLock::new(build_matcher);
@@ -222,7 +223,7 @@ impl ChannelController for InterceptingController<'_> {
         if let Ok(endpoints) = &mut update.endpoints {
             for endpoint in endpoints {
                 for address in &mut endpoint.addresses {
-                    *address = Arc::new(HttpProxyAddress::new(
+                    *address = ArcAddress::new(HttpProxyAddress::new(
                         address.clone(),
                         self.proxy_options.clone(),
                     ));
@@ -267,7 +268,7 @@ mod tests {
     use super::*;
     use crate::client::name_resolution::test_utils::TestChannelController;
     use crate::client::name_resolution::test_utils::TestWorkScheduler;
-    use crate::core::Address;
+    use crate::core::ArcAddress;
     use crate::core::TcpAddress;
     use crate::private::UnstableToken;
     use crate::rt;
@@ -354,7 +355,7 @@ mod tests {
 
     impl ResolverBuilder for MockResolverBuilder {
         fn build(&self, _target: &Target, options: ResolverOptions) -> Box<dyn Resolver> {
-            let addr: Arc<dyn Address> = Arc::new(TcpAddress(DIRECT_ADDRESS.parse().unwrap()));
+            let addr = ArcAddress::new(TcpAddress(DIRECT_ADDRESS.parse().unwrap()));
             NopResolver::new_with_addr(addr, options)
         }
 
@@ -372,7 +373,7 @@ mod tests {
         dns_ips: Vec<IpAddr>,
         matcher: Option<&Matcher>,
         child_builder: Arc<dyn ResolverBuilder>,
-    ) -> Vec<Arc<dyn Address>> {
+    ) -> Vec<ArcAddress> {
         let builder = Builder { child_builder };
 
         let target: Target = target_uri.parse().unwrap();
@@ -412,13 +413,13 @@ mod tests {
         target_uri: &str,
         dns_ips: Vec<IpAddr>,
         matcher: Option<&Matcher>,
-    ) -> Vec<Arc<dyn Address>> {
+    ) -> Vec<ArcAddress> {
         let child_builder = Arc::new(MockResolverBuilder {});
         run_resolver_and_get_addresses_with_builder(target_uri, dns_ips, matcher, child_builder)
             .await
     }
 
-    fn proxy_from_addr(addr: &Arc<dyn Address>) -> Option<&HttpProxyAddress> {
+    fn proxy_from_addr(addr: &ArcAddress) -> Option<&HttpProxyAddress> {
         addr.downcast_ref::<HttpProxyAddress>()
     }
 
@@ -674,7 +675,7 @@ mod tests {
 
     impl ResolverBuilder for CustomAuthorityBuilder {
         fn build(&self, _target: &Target, options: ResolverOptions) -> Box<dyn Resolver> {
-            let addr: Arc<dyn Address> = Arc::new(TcpAddress(DIRECT_ADDRESS.parse().unwrap()));
+            let addr = ArcAddress::new(TcpAddress(DIRECT_ADDRESS.parse().unwrap()));
             NopResolver::new_with_addr(addr, options)
         }
 

@@ -26,7 +26,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::credentials::ServerCredentials;
 use crate::private::SealedToken;
 use crate::rt::EndpointListener;
@@ -111,7 +111,7 @@ impl Listener for HyperListener {
             .map(|endpoint| HyperTransport::new(endpoint, self.creds.clone(), self.config.clone()))
     }
 
-    fn local_address(&self) -> &dyn Address {
+    fn local_address(&self) -> &ArcAddress {
         self.listener.local_address()
     }
 }
@@ -128,7 +128,7 @@ mod tests {
 
     use super::HyperListener;
     use crate::async_trait;
-    use crate::core::Address;
+    use crate::core::ArcAddress;
     use crate::core::TcpAddress;
     use crate::credentials::LocalServerCredentials;
     use crate::private::SealedToken;
@@ -154,8 +154,10 @@ mod tests {
             Err(FAKE_ACCEPT_ERROR.to_string())
         }
 
-        fn local_address(&self) -> &dyn Address {
-            &TcpAddress(FAKE_LOCAL_ADDR)
+        fn local_address(&self) -> &ArcAddress {
+            static ADDR: std::sync::LazyLock<ArcAddress> =
+                std::sync::LazyLock::new(|| ArcAddress::new(TcpAddress(FAKE_LOCAL_ADDR)));
+            &ADDR
         }
     }
 

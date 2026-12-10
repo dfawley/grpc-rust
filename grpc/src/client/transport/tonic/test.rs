@@ -61,6 +61,7 @@ use crate::client::transport::SecurityOpts;
 use crate::client::transport::Transport as _;
 use crate::client::transport::TransportOptions;
 use crate::client::transport::registry::GLOBAL_TRANSPORT_REGISTRY;
+use crate::core::ArcAddress;
 use crate::core::RecvMessage;
 use crate::core::SendMessage;
 use crate::core::TcpAddress;
@@ -143,7 +144,7 @@ pub(crate) async fn tonic_transport_rpc() {
         authority: Authority::new("localhost".to_string(), None),
         handshake_info: ClientHandshakeInfo::default(),
     };
-    let address = TcpAddress(addr);
+    let address = ArcAddress::new(TcpAddress(addr));
     let (conn, _sec_info, mut disconnection_listener) = builder
         .connect(
             &address,
@@ -643,7 +644,7 @@ async fn tonic_transport_invalid_base64_headers() {
         authority: Authority::new("localhost".to_string(), None),
         handshake_info: ClientHandshakeInfo::default(),
     };
-    let address = TcpAddress(addr);
+    let address = ArcAddress::new(TcpAddress(addr));
     let (conn, _sec_info, _disconnection_listener) = builder
         .connect(
             &address,
@@ -703,7 +704,7 @@ async fn tonic_transport_recv_drop_cancels_send() {
         authority: Authority::new("localhost".to_string(), None),
         handshake_info: ClientHandshakeInfo::default(),
     };
-    let address = TcpAddress(addr);
+    let address = ArcAddress::new(TcpAddress(addr));
     let (conn, _sec_info, _disconnection_listener) = builder
         .connect(
             &address,
@@ -1011,7 +1012,7 @@ async fn tonic_transport_recv_drop_sends_rst_stream() {
         authority: Authority::new("localhost".to_string(), None),
         handshake_info: ClientHandshakeInfo::default(),
     };
-    let address = TcpAddress(addr);
+    let address = ArcAddress::new(TcpAddress(addr));
 
     let (conn, _sec_info, _disconnection_listener) = builder
         .connect(
@@ -1059,7 +1060,7 @@ async fn connect_transport(
         authority: Authority::new("localhost".to_string(), None),
         handshake_info: ClientHandshakeInfo::default(),
     };
-    let address = TcpAddress(addr);
+    let address = ArcAddress::new(TcpAddress(addr));
     let (conn, _sec_info, disconnection_listener) = builder
         .connect(
             &address,

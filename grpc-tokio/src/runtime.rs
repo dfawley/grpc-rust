@@ -27,7 +27,6 @@ use std::io;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::task::Context;
 use std::task::Poll;
 use std::time::Duration;
@@ -44,7 +43,7 @@ use grpc::__unstable::rt::Runtime;
 use grpc::__unstable::rt::StreamEndpoint;
 use grpc::__unstable::rt::TcpOptions;
 use grpc::__unstable::rt::UnixSocketOptions;
-use grpc::core::Address;
+use grpc::core::ArcAddress;
 use grpc::core::TcpAddress;
 use grpc::rt::BoxedTaskHandle;
 use grpc::rt::Sleep;
@@ -269,7 +268,9 @@ impl Runtime for TokioRuntime {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| e.to_string())?;
-            let local_address = TcpAddress(listener.local_addr().map_err(|e| e.to_string())?);
+            let local_address = ArcAddress::new(TcpAddress(
+                listener.local_addr().map_err(|e| e.to_string())?,
+            ));
             Ok(Box::new(TokioTcpListener {
                 listener,
                 local_address,
@@ -308,8 +309,8 @@ fn tcp_endpoint(stream: TcpStream) -> Result<StreamEndpoint<TcpStream>, String> 
     let peer_addr = stream.peer_addr().map_err(|err| err.to_string())?;
     Ok(StreamEndpoint::new(
         stream,
-        Arc::new(TcpAddress(local_addr)),
-        Arc::new(TcpAddress(peer_addr)),
+        ArcAddress::new(TcpAddress(local_addr)),
+        ArcAddress::new(TcpAddress(peer_addr)),
     ))
 }
 
@@ -375,7 +376,7 @@ where
 struct TokioTcpListener {
     listener: tokio::net::TcpListener,
     /// Determined when binding, so that binding fails if it can't be read.
-    local_address: TcpAddress,
+    local_address: ArcAddress,
     /// The runtime the listener was bound in, which `accept` runs within.
     handle: Handle,
 }
@@ -403,12 +404,12 @@ impl EndpointListener for TokioTcpListener {
         let (stream, local_addr, peer_addr) = InRuntime::new(self.handle.clone(), accept).await;
         Ok(Box::new(StreamEndpoint::new(
             stream,
-            Arc::new(TcpAddress(local_addr)),
-            Arc::new(TcpAddress(peer_addr)),
+            ArcAddress::new(TcpAddress(local_addr)),
+            ArcAddress::new(TcpAddress(peer_addr)),
         )))
     }
 
-    fn local_address(&self) -> &dyn Address {
+    fn local_address(&self) -> &ArcAddress {
         &self.local_address
     }
 }

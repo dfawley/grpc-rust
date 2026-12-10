@@ -34,7 +34,8 @@
 //! # Key Concepts
 //!
 //! - **[`Address`]:** Trait representing network addresses (with built-in
-//!   [`TcpAddress`] and [`UnixAddress`]).
+//!   [`TcpAddress`] and [`UnixAddress`]), passed around type-erased as
+//!   [`ArcAddress`].
 //! - **[`ConnectionInfo`]:** Local/remote addresses and security info for an
 //!   established connection.
 //! - **[`SendMessage`] / [`RecvMessage`]:** Traits for encoding and decoding
@@ -49,12 +50,12 @@ use std::any::TypeId;
 use std::fmt::Display;
 use std::fmt::Formatter;
 use std::fmt::Result as FmtResult;
-use std::sync::Arc;
 
 use bytes::Buf;
 
 use crate::credentials::SecurityInfo;
 pub use address::Address;
+pub use address::ArcAddress;
 pub use address::TcpAddress;
 pub use address::UnixAddress;
 
@@ -170,16 +171,16 @@ impl dyn RecvMessage + '_ {
 /// pair).
 #[derive(Debug, Clone)]
 pub struct ConnectionInfo {
-    local_address: Arc<dyn Address>,
-    remote_address: Arc<dyn Address>,
+    local_address: ArcAddress,
+    remote_address: ArcAddress,
     security_info: SecurityInfo,
 }
 
 impl ConnectionInfo {
     /// Constructs a new instance with the given fields.
     pub fn new(
-        local_address: Arc<dyn Address>,
-        remote_address: Arc<dyn Address>,
+        local_address: ArcAddress,
+        remote_address: ArcAddress,
         security_info: SecurityInfo,
     ) -> Self {
         Self {
@@ -190,13 +191,13 @@ impl ConnectionInfo {
     }
 
     /// Returns the connection's local address.
-    pub fn local_address(&self) -> &dyn Address {
-        self.local_address.as_ref()
+    pub fn local_address(&self) -> &ArcAddress {
+        &self.local_address
     }
 
     /// Returns the peer's address.
-    pub fn remote_address(&self) -> &dyn Address {
-        self.remote_address.as_ref()
+    pub fn remote_address(&self) -> &ArcAddress {
+        &self.remote_address
     }
 
     /// Returns the connection's security information (e.g. TLS parameters).
@@ -207,7 +208,7 @@ impl ConnectionInfo {
 
 #[cfg(test)]
 pub(crate) fn test_connection_info() -> ConnectionInfo {
-    let addr: Arc<dyn Address> = Arc::new(UnixAddress::unnamed());
+    let addr = ArcAddress::new(UnixAddress::unnamed());
     ConnectionInfo {
         local_address: addr.clone(),
         remote_address: addr,

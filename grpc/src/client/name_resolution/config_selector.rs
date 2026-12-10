@@ -162,6 +162,7 @@ mod tests {
     use crate::client::name_resolution::test_utils::FakeResolverHandle;
     use crate::client::test_util::ByteRecvMsg;
     use crate::client::test_util::ByteSendMsg;
+    use crate::core::ArcAddress;
     use crate::core::TcpAddress;
     use crate::credentials::ChannelCredentials;
     use crate::credentials::LocalChannelCredentials;
@@ -376,7 +377,7 @@ mod tests {
     fn update_for(addr: SocketAddr) -> ResolverUpdate {
         ResolverUpdate {
             endpoints: Ok(vec![Endpoint {
-                addresses: vec![Arc::new(TcpAddress(addr))],
+                addresses: vec![ArcAddress::new(TcpAddress(addr))],
                 ..Default::default()
             }]),
             ..Default::default()

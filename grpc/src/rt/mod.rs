@@ -190,7 +190,6 @@ pub(crate) mod unstable {
     use std::net::SocketAddr;
     use std::path::PathBuf;
     use std::pin::Pin;
-    use std::sync::Arc;
     use std::task::Context;
     use std::task::Poll;
     use std::time::Duration;
@@ -200,7 +199,7 @@ pub(crate) mod unstable {
     use ::tokio::io::AsyncWrite;
     use ::tokio::io::ReadBuf;
 
-    use crate::core::Address;
+    use crate::core::ArcAddress;
     use crate::private;
     use crate::rt::BoxedTaskHandle;
     use crate::rt::Sleep;
@@ -219,7 +218,7 @@ pub(crate) mod unstable {
         async fn accept(&self) -> Result<Box<dyn GrpcEndpoint>, String>;
 
         /// Returns the local address this listener is bound to.
-        fn local_address(&self) -> &dyn Address;
+        fn local_address(&self) -> &ArcAddress;
     }
 
     /// An abstraction over an asynchronous runtime.
@@ -357,10 +356,10 @@ pub(crate) mod unstable {
     // performance.
     pub trait GrpcEndpoint: Send + Unpin + 'static {
         /// Returns the local address that this stream is bound to.
-        fn local_address(&self) -> &Arc<dyn Address>;
+        fn local_address(&self) -> &ArcAddress;
 
         /// Returns the remote address that this stream is connected to.
-        fn peer_address(&self) -> &Arc<dyn Address>;
+        fn peer_address(&self) -> &ArcAddress;
 
         #[doc(hidden)]
         fn poll_read_private(
@@ -472,16 +471,12 @@ pub(crate) mod unstable {
     /// A wrapper that implements [GrpcEndpoint] for an asynchronous I/O stream.
     pub struct StreamEndpoint<T> {
         inner: T,
-        local_address: Arc<dyn Address>,
-        peer_address: Arc<dyn Address>,
+        local_address: ArcAddress,
+        peer_address: ArcAddress,
     }
 
     impl<T> StreamEndpoint<T> {
-        pub fn new(
-            inner: T,
-            local_address: Arc<dyn Address>,
-            peer_address: Arc<dyn Address>,
-        ) -> Self {
+        pub fn new(inner: T, local_address: ArcAddress, peer_address: ArcAddress) -> Self {
             Self {
                 inner,
                 local_address,
@@ -491,11 +486,11 @@ pub(crate) mod unstable {
     }
 
     impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> GrpcEndpoint for StreamEndpoint<T> {
-        fn local_address(&self) -> &Arc<dyn Address> {
+        fn local_address(&self) -> &ArcAddress {
             &self.local_address
         }
 
-        fn peer_address(&self) -> &Arc<dyn Address> {
+        fn peer_address(&self) -> &ArcAddress {
             &self.peer_address
         }
 
@@ -548,11 +543,11 @@ pub(crate) mod unstable {
     }
 
     impl GrpcEndpoint for Box<dyn GrpcEndpoint> {
-        fn local_address(&self) -> &Arc<dyn Address> {
+        fn local_address(&self) -> &ArcAddress {
             (**self).local_address()
         }
 
-        fn peer_address(&self) -> &Arc<dyn Address> {
+        fn peer_address(&self) -> &ArcAddress {
             (**self).peer_address()
         }
 

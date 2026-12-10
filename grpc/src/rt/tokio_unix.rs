@@ -25,12 +25,11 @@
 //! Unix domain socket support for the tokio runtime.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use tokio::net::UnixListener;
 use tokio::net::UnixStream;
 
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::UnixAddress;
 use crate::rt::EndpointListener;
 use crate::rt::GrpcEndpoint;
@@ -44,16 +43,15 @@ pub(super) async fn connect(path: PathBuf) -> Result<Box<dyn GrpcEndpoint>, Stri
     let local_addr = stream.local_addr().map_err(|e| e.to_string())?;
     Ok(Box::new(StreamEndpoint::new(
         stream,
-        Arc::new(UnixAddress::from_socket_addr(&local_addr.into())),
-        Arc::new(UnixAddress::from_socket_addr(&peer_addr.into())),
+        ArcAddress::new(UnixAddress::from_socket_addr(&local_addr.into())),
+        ArcAddress::new(UnixAddress::from_socket_addr(&peer_addr.into())),
     )))
 }
 
 pub(super) fn bind(path: PathBuf) -> Result<Box<dyn EndpointListener>, String> {
     let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let local_address: Arc<dyn Address> =
-        Arc::new(UnixAddress::from_socket_addr(&local_addr.into()));
+    let local_address = ArcAddress::new(UnixAddress::from_socket_addr(&local_addr.into()));
     Ok(Box::new(TokioUnixListener {
         listener,
         local_address,
@@ -62,7 +60,7 @@ pub(super) fn bind(path: PathBuf) -> Result<Box<dyn EndpointListener>, String> {
 
 struct TokioUnixListener {
     listener: UnixListener,
-    local_address: Arc<dyn Address>,
+    local_address: ArcAddress,
 }
 
 #[crate::async_trait]
@@ -72,11 +70,11 @@ impl EndpointListener for TokioUnixListener {
         Ok(Box::new(StreamEndpoint::new(
             stream,
             self.local_address.clone(),
-            Arc::new(UnixAddress::from_socket_addr(&peer_addr.into())),
+            ArcAddress::new(UnixAddress::from_socket_addr(&peer_addr.into())),
         )))
     }
 
-    fn local_address(&self) -> &dyn Address {
-        self.local_address.as_ref()
+    fn local_address(&self) -> &ArcAddress {
+        &self.local_address
     }
 }

@@ -43,7 +43,7 @@ use crate::client::load_balancing::subchannel::SubchannelState;
 use crate::client::load_balancing::subchannel::SubchannelUpdate;
 use crate::client::load_balancing::subchannel::WeakSubchannel;
 use crate::client::name_resolution::ResolverUpdate;
-use crate::core::Address;
+use crate::core::ArcAddress;
 
 /// Implements subchannel sharing for T.  Whenever T creates a subchannel, this
 /// policy wraps what the channel returns, and if another subchannel is created
@@ -125,7 +125,7 @@ impl<T> SubchannelSharing<T> {
 
 #[derive(Debug)]
 struct Inner {
-    subchannels_by_address: HashMap<Arc<dyn Address>, Arc<dyn Subchannel>>,
+    subchannels_by_address: HashMap<ArcAddress, Arc<dyn Subchannel>>,
     subchannels_int_to_ext: HashMap<Arc<dyn Subchannel>, InternalSubchannelEntry>,
 }
 
@@ -281,7 +281,7 @@ struct SharingChannelController<'a> {
 impl ChannelController for SharingChannelController<'_> {
     fn new_subchannel(
         &mut self,
-        address: &Arc<dyn Address>,
+        address: &ArcAddress,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         // Find the existing internal subchannel with this address, if any.
@@ -404,13 +404,13 @@ mod tests {
     use crate::client::name_resolution::ResolverUpdate;
     use crate::client::transport::HttpProxyAddress;
     use crate::client::transport::ProxyOptions;
-    use crate::core::Address;
+    use crate::core::ArcAddress;
     use crate::core::TcpAddress;
     use crate::metadata::MetadataMap;
     use crate::rt::test_runtime;
 
-    fn tcp_addr(s: &str) -> Arc<dyn Address> {
-        Arc::new(TcpAddress(s.parse().unwrap()))
+    fn tcp_addr(s: &str) -> ArcAddress {
+        ArcAddress::new(TcpAddress(s.parse().unwrap()))
     }
 
     // Constructs the test environment for SubchannelSharing tests, wrapping a
@@ -893,7 +893,7 @@ mod tests {
     impl ChannelController for EagerUpdateChannelController {
         fn new_subchannel(
             &mut self,
-            address: &Arc<dyn Address>,
+            address: &ArcAddress,
             work_scheduler: Arc<dyn WorkScheduler>,
         ) -> (Arc<dyn Subchannel>, SubchannelState) {
             let subchannel: Arc<dyn Subchannel> =
@@ -999,11 +999,11 @@ mod tests {
                 let proxy_ip = tcp_addr("127.0.0.1:8080");
                 let opts_a = Arc::new(ProxyOptions::new("svc-a.example.com:443".to_string(), None));
                 let opts_b = Arc::new(ProxyOptions::new("svc-b.example.com:443".to_string(), None));
-                let addr_a1: Arc<dyn Address> =
-                    Arc::new(HttpProxyAddress::new(proxy_ip.clone(), opts_a.clone()));
-                let addr_a2: Arc<dyn Address> =
-                    Arc::new(HttpProxyAddress::new(proxy_ip.clone(), opts_a));
-                let addr_b: Arc<dyn Address> = Arc::new(HttpProxyAddress::new(proxy_ip, opts_b));
+                let addr_a1: ArcAddress =
+                    ArcAddress::new(HttpProxyAddress::new(proxy_ip.clone(), opts_a.clone()));
+                let addr_a2: ArcAddress =
+                    ArcAddress::new(HttpProxyAddress::new(proxy_ip.clone(), opts_a));
+                let addr_b = ArcAddress::new(HttpProxyAddress::new(proxy_ip, opts_b));
 
                 *sc_out1_clone.lock().unwrap() = Some(
                     cc.new_subchannel(&addr_a1, data.lb_policy_options.work_scheduler.clone())

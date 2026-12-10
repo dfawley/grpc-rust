@@ -89,7 +89,7 @@ use crate::client::transport::GLOBAL_TRANSPORT_REGISTRY;
 use crate::client::transport::SecurityOpts;
 use crate::client::transport::TransportRegistry;
 use crate::client::transport::tonic as tonic_transport;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::RecvMessage;
 use crate::core::SendMessage;
 use crate::core::StreamEnded;
@@ -658,7 +658,7 @@ struct LbChannelController {
 impl load_balancing::ChannelController for LbChannelController {
     fn new_subchannel(
         &mut self,
-        address: &Arc<dyn Address>,
+        address: &ArcAddress,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         let transport = self
@@ -1109,7 +1109,7 @@ mod tests {
         resolver
             .update(ResolverUpdate {
                 endpoints: Ok(vec![Endpoint {
-                    addresses: vec![Arc::new(crate::core::TcpAddress(
+                    addresses: vec![ArcAddress::new(crate::core::TcpAddress(
                         "127.0.0.1:1".parse().unwrap(),
                     ))],
                     ..Default::default()

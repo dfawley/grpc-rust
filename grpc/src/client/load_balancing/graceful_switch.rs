@@ -236,7 +236,7 @@ mod test {
     use crate::client::load_balancing::test_utils::{self};
     use crate::client::name_resolution::Endpoint;
     use crate::client::name_resolution::ResolverUpdate;
-    use crate::core::Address;
+    use crate::core::ArcAddress;
     use crate::metadata::MetadataMap;
     use crate::rt::test_runtime;
 
@@ -251,7 +251,7 @@ mod test {
 
     impl TestSubchannelList {
         fn new(
-            addresses: &[Arc<dyn Address>],
+            addresses: &[ArcAddress],
             channel_controller: &mut dyn ChannelController,
             work_scheduler: Arc<dyn WorkScheduler>,
         ) -> Self {

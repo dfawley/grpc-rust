@@ -57,7 +57,7 @@ use crate::client::transport::ArcTransport;
 use crate::client::transport::SecurityOpts;
 use crate::client::transport::Transport as _;
 use crate::client::transport::TransportOptions;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
 use crate::credentials::call::CallCredentials;
 use crate::credentials::call::CallDetails;
@@ -256,13 +256,13 @@ impl Invoke for InternalSubchannel {
 }
 
 pub(crate) struct InternalSubchannel {
-    address: Arc<dyn Address>,
+    address: ArcAddress,
     data: Arc<Mutex<InternalSubchannelData>>,
     on_drop: Arc<Notify>,
 }
 
 struct InternalSubchannelData {
-    address: Arc<dyn Address>,
+    address: ArcAddress,
     state: InternalSubchannelState,
     work_scheduler: Arc<dyn WorkScheduler>,
     on_drop: Arc<Notify>,
@@ -294,7 +294,7 @@ impl InternalSubchannelData {
 impl Sealed for InternalSubchannel {}
 
 impl Subchannel for InternalSubchannel {
-    fn address(&self) -> &Arc<dyn Address> {
+    fn address(&self) -> &ArcAddress {
         &self.address
     }
 
@@ -340,7 +340,7 @@ impl InternalSubchannel {
     }
 
     pub(super) fn new_arc(
-        address: Arc<dyn Address>,
+        address: ArcAddress,
         transport: ArcTransport,
         backoff: Arc<dyn Backoff>,
         runtime: GrpcRuntime,
@@ -369,7 +369,7 @@ impl InternalSubchannel {
         this
     }
 
-    pub(super) fn address(&self) -> &Arc<dyn Address> {
+    pub(super) fn address(&self) -> &ArcAddress {
         &self.address
     }
 }
@@ -405,7 +405,7 @@ fn begin_connecting_if_idle(data: Arc<Mutex<InternalSubchannelData>>) {
             }
             _ = on_drop.notified() => {
             }
-            result = transport_builder.connect(address.as_ref(), runtime, &security_opts, &transport_opts) => {
+            result = transport_builder.connect(&address, runtime, &security_opts, &transport_opts) => {
                     match result {
                         Ok((service, connection_info, disconnection_listener)) => {
                             move_to_ready(data, Arc::new(ReadyState{

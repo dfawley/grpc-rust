@@ -63,6 +63,7 @@ use crate::client::transport::SecurityOpts;
 use crate::client::transport::Transport;
 use crate::client::transport::TransportOptions;
 use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
 use crate::core::RecvMessage;
 use crate::core::SendMessage;
@@ -128,7 +129,7 @@ pub struct InMemoryListener {
 
 struct InMemoryListenerInner {
     id: String,
-    addr: InMemoryAddress,
+    addr: ArcAddress,
     r: TokioMutex<mpsc::Receiver<InMemoryServerCall>>,
     close_notify: Arc<Notify>,
     drop_notify: Arc<Notify>,
@@ -155,7 +156,7 @@ impl InMemoryListener {
         listeners.insert(id.clone(), s);
         Self {
             inner: Arc::new(InMemoryListenerInner {
-                addr: InMemoryAddress { id: id.clone() },
+                addr: ArcAddress::new(InMemoryAddress { id: id.clone() }),
                 id,
                 r: TokioMutex::new(r),
                 close_notify: Arc::new(Notify::new()),
@@ -202,7 +203,7 @@ impl Listener for InMemoryListener {
         }
     }
 
-    fn local_address(&self) -> &dyn Address {
+    fn local_address(&self) -> &ArcAddress {
         &self.inner.addr
     }
 }
@@ -434,7 +435,7 @@ impl Transport for InMemoryTransport {
 
     async fn connect(
         &self,
-        address: &dyn Address,
+        address: &ArcAddress,
         _runtime: GrpcRuntime,
         _security_opts: &SecurityOpts,
         _options: &TransportOptions,
@@ -459,8 +460,8 @@ impl Transport for InMemoryTransport {
         let (closed_tx, closed_rx) = oneshot::channel();
         let sec_info =
             SecurityInfo::new("inmemory").with_security_level(SecurityLevel::PrivacyAndIntegrity);
-        let local_address: Arc<dyn Address> = Arc::new(InMemoryAddress { id: String::new() });
-        let remote_address: Arc<dyn Address> = Arc::new(inmem.clone());
+        let local_address = ArcAddress::new(InMemoryAddress { id: String::new() });
+        let remote_address = ArcAddress::new(inmem.clone());
         let connection_info = ConnectionInfo::new(local_address, remote_address, sec_info);
         let conn = InMemoryConnection {
             s: s.clone(),
@@ -503,7 +504,7 @@ impl Resolver for InMemoryResolver {
             .ids
             .iter()
             .map(|id| Endpoint {
-                addresses: vec![Arc::new(InMemoryAddress { id: id.clone() })],
+                addresses: vec![ArcAddress::new(InMemoryAddress { id: id.clone() })],
                 ..Default::default()
             })
             .collect();

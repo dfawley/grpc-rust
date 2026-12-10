@@ -22,13 +22,11 @@
  *
  */
 
-use std::sync::Arc;
-
 use crate::client::name_resolution::NopResolver;
 use crate::client::name_resolution::ResolverBuilder;
 use crate::client::name_resolution::Target;
 use crate::client::name_resolution::global_registry;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::UnixAddress;
 
 pub(crate) fn reg() {
@@ -72,12 +70,12 @@ impl ResolverBuilder for Builder {
 /// - `abstract_path` should not include a leading null byte (`\0`); the
 ///   abstract name is stored directly in [`UnixAddress`].
 /// - Note: Abstract sockets are a Linux-specific kernel feature.
-fn parse_target(target: &Target) -> Result<Arc<dyn Address>, String> {
+fn parse_target(target: &Target) -> Result<ArcAddress, String> {
     let host_port = target.authority_host_port();
     if !host_port.is_empty() {
         return Err(format!("invalid (non-empty) authority: {host_port}"));
     }
-    Ok(Arc::new(UnixAddress::from_abstract_name(
+    Ok(ArcAddress::new(UnixAddress::from_abstract_name(
         target.path().as_bytes(),
     )))
 }
@@ -116,7 +114,9 @@ mod tests {
 
         let update = update_rx.recv().await.unwrap();
         let want_endpoint = Endpoint {
-            addresses: vec![Arc::new(UnixAddress::from_abstract_name(b"abstract_name"))],
+            addresses: vec![ArcAddress::new(UnixAddress::from_abstract_name(
+                b"abstract_name",
+            ))],
             ..Default::default()
         };
         assert_eq!(

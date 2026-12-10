@@ -156,6 +156,7 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
 
+    use grpc::core::ArcAddress;
     use grpc::core::ConnectionInfo;
     use grpc::core::RecvMessage;
     use grpc::core::StreamEnded;
@@ -225,8 +226,8 @@ mod tests {
         });
 
         let connection_info = ConnectionInfo::new(
-            Arc::new(UnixAddress::unnamed()),
-            Arc::new(UnixAddress::unnamed()),
+            ArcAddress::new(UnixAddress::unnamed()),
+            ArcAddress::new(UnixAddress::unnamed()),
             SecurityInfo::new(""),
         );
         let headers = RequestHeaders::new("/test.TestService/TestMethod", connection_info);

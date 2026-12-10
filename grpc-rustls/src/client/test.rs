@@ -52,6 +52,7 @@ use grpc::__unstable::credentials::common::Authority;
 use grpc::__unstable::rt::BoxEndpoint;
 use grpc::__unstable::rt::EndpointIoStream;
 use grpc::__unstable::rt::StreamEndpoint;
+use grpc::core::ArcAddress;
 use grpc::core::TcpAddress;
 use grpc::credentials::ChannelCredentials;
 
@@ -64,8 +65,8 @@ async fn connect_endpoint(addr: SocketAddr) -> BoxEndpoint {
     let peer_addr = stream.peer_addr().unwrap();
     Box::new(StreamEndpoint::new(
         stream,
-        Arc::new(TcpAddress(local_addr)),
-        Arc::new(TcpAddress(peer_addr)),
+        ArcAddress::new(TcpAddress(local_addr)),
+        ArcAddress::new(TcpAddress(peer_addr)),
     ))
 }
 

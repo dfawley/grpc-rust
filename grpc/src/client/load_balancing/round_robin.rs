@@ -236,7 +236,7 @@ mod test {
     use crate::client::load_balancing::test_utils;
     use crate::client::load_balancing::test_utils::TestEnv;
     use crate::client::load_balancing::test_utils::test_address;
-    use crate::core::Address;
+    use crate::core::ArcAddress;
     use crate::core::TcpAddress;
     use crate::rt::test_runtime;
 
@@ -250,7 +250,7 @@ mod test {
     fn create_endpoints(num_endpoints: usize) -> Vec<Endpoint> {
         let mut endpoints = Vec::with_capacity(num_endpoints);
         for i in 0..num_endpoints {
-            let addresses: Vec<Arc<dyn Address>> = vec![Arc::new(TcpAddress(
+            let addresses: Vec<ArcAddress> = vec![ArcAddress::new(TcpAddress(
                 format!("{}.{}.{}.{}:{}", i + 1, i + 1, i + 1, i + 1, 1)
                     .parse()
                     .unwrap(),
@@ -265,9 +265,9 @@ mod test {
 
     // Creates a new endpoint with the specified number of addresses.
     fn create_endpoint(num_addresses: usize) -> Endpoint {
-        let mut addresses: Vec<Arc<dyn Address>> = Vec::with_capacity(num_addresses);
+        let mut addresses: Vec<ArcAddress> = Vec::with_capacity(num_addresses);
         for i in 0..num_addresses {
-            addresses.push(Arc::new(TcpAddress(
+            addresses.push(ArcAddress::new(TcpAddress(
                 format!("{}.{}.{}.{}:{}", i, i, i, i, i).parse().unwrap(),
             )));
         }

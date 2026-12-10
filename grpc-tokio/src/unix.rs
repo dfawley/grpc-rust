@@ -25,7 +25,6 @@
 //! Unix domain socket support for the tokio runtime.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use tokio::net::UnixListener;
 use tokio::net::UnixStream;
@@ -34,7 +33,7 @@ use tokio::runtime::Handle;
 use grpc::__unstable::rt::EndpointListener;
 use grpc::__unstable::rt::GrpcEndpoint;
 use grpc::__unstable::rt::StreamEndpoint;
-use grpc::core::Address;
+use grpc::core::ArcAddress;
 use grpc::core::UnixAddress;
 
 use crate::runtime::InRuntime;
@@ -54,8 +53,7 @@ pub(crate) async fn connect(path: PathBuf) -> Result<Box<dyn GrpcEndpoint>, Stri
 pub(crate) fn bind(path: PathBuf, handle: Handle) -> Result<Box<dyn EndpointListener>, String> {
     let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let local_address: Arc<dyn Address> =
-        Arc::new(UnixAddress::from_socket_addr(&local_addr.into()));
+    let local_address = ArcAddress::new(UnixAddress::from_socket_addr(&local_addr.into()));
     Ok(Box::new(TokioUnixListener {
         listener,
         local_address,
@@ -68,8 +66,8 @@ fn endpoint(stream: UnixStream) -> Result<Box<dyn GrpcEndpoint>, String> {
     let local_addr = stream.local_addr().map_err(|e| e.to_string())?;
     Ok(Box::new(StreamEndpoint::new(
         stream,
-        Arc::new(UnixAddress::from_socket_addr(&local_addr.into())),
-        Arc::new(UnixAddress::from_socket_addr(&peer_addr.into())),
+        ArcAddress::new(UnixAddress::from_socket_addr(&local_addr.into())),
+        ArcAddress::new(UnixAddress::from_socket_addr(&peer_addr.into())),
     )))
 }
 
@@ -77,7 +75,7 @@ fn endpoint(stream: UnixStream) -> Result<Box<dyn GrpcEndpoint>, String> {
 struct TokioUnixListener {
     listener: UnixListener,
     /// Determined when binding, so that binding fails if it can't be read.
-    local_address: Arc<dyn Address>,
+    local_address: ArcAddress,
     /// The runtime the listener was bound in, which `accept` runs within.
     handle: Handle,
 }
@@ -93,11 +91,11 @@ impl EndpointListener for TokioUnixListener {
         Ok(Box::new(StreamEndpoint::new(
             stream,
             self.local_address.clone(),
-            Arc::new(UnixAddress::from_socket_addr(&peer_addr.into())),
+            ArcAddress::new(UnixAddress::from_socket_addr(&peer_addr.into())),
         )))
     }
 
-    fn local_address(&self) -> &dyn Address {
-        self.local_address.as_ref()
+    fn local_address(&self) -> &ArcAddress {
+        &self.local_address
     }
 }

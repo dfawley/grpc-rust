@@ -54,6 +54,7 @@ use crate::client::load_balancing::subchannel::SubchannelUpdate;
 use crate::client::name_resolution::Endpoint;
 use crate::client::name_resolution::ResolverUpdate;
 use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::status::StatusCodeError;
 
 pub fn new_request_headers() -> RequestHeaders {
@@ -97,15 +98,15 @@ impl Address for TestAddress {
     }
 }
 
-/// Convenience helper constructing an `Arc<dyn Address>` from a string.
-pub fn test_address(addr: impl Into<String>) -> Arc<dyn Address> {
-    Arc::new(TestAddress::new(addr))
+/// Convenience helper constructing an `ArcAddress` from a string.
+pub fn test_address(addr: impl Into<String>) -> ArcAddress {
+    ArcAddress::new(TestAddress::new(addr))
 }
 
 // A test subchannel that forwards connect calls to a channel.
 // This allows tests to verify when a subchannel is asked to connect.
 pub struct TestSubchannel {
-    address: Arc<dyn Address>,
+    address: ArcAddress,
     tx_connect: mpsc::Sender<TestEvent>,
     // The work scheduler provided by the policy that created this subchannel,
     // used to deliver state updates about it.  None for subchannels that were
@@ -114,7 +115,7 @@ pub struct TestSubchannel {
 }
 
 impl TestSubchannel {
-    pub fn new(address: Arc<dyn Address>, tx_connect: mpsc::Sender<TestEvent>) -> Self {
+    pub fn new(address: ArcAddress, tx_connect: mpsc::Sender<TestEvent>) -> Self {
         Self {
             address,
             tx_connect,
@@ -123,7 +124,7 @@ impl TestSubchannel {
     }
 
     pub fn new_with_work_scheduler(
-        address: Arc<dyn Address>,
+        address: ArcAddress,
         tx_connect: mpsc::Sender<TestEvent>,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> Self {
@@ -161,7 +162,7 @@ impl ForwardingSubchannel for TestSubchannel {
         panic!("unsupported operation on a test subchannel");
     }
 
-    fn address(&self) -> &Arc<dyn Address> {
+    fn address(&self) -> &ArcAddress {
         &self.address
     }
 
@@ -191,7 +192,7 @@ pub enum TestEvent {
     NewSubchannel(Arc<dyn Subchannel>),
     UpdatePicker(LbState),
     RequestResolution,
-    Connect(Arc<dyn Address>),
+    Connect(ArcAddress),
 }
 
 // TODO(easwars): Remove this and instead derive Debug.
@@ -216,7 +217,7 @@ pub struct TestChannelController {
 impl ChannelController for TestChannelController {
     fn new_subchannel(
         &mut self,
-        address: &Arc<dyn Address>,
+        address: &ArcAddress,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         println!("new_subchannel called for address {}", address);
@@ -336,7 +337,7 @@ impl<P> TestEnv<P> {
 
     /// Verifies that the policy asked a subchannel to connect, and returns that
     /// subchannel's address.
-    pub fn expect_connect(&mut self) -> Arc<dyn Address> {
+    pub fn expect_connect(&mut self) -> ArcAddress {
         match self.next_event() {
             TestEvent::Connect(addr) => addr,
             other => panic!("expected Connect event, got {other:?}"),

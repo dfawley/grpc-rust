@@ -226,7 +226,7 @@ mod tests {
     use grpc::client::CallOptions;
     use grpc::client::ConnectivityState;
     use grpc::client::RequestHeaders;
-    use grpc::core::Address;
+    use grpc::core::ArcAddress;
     use grpc::rt::test_runtime;
 
     use super::*;
@@ -563,7 +563,7 @@ mod tests {
     impl ChannelController for MockChannelController {
         fn new_subchannel(
             &mut self,
-            _address: &Arc<dyn Address>,
+            _address: &ArcAddress,
             _work_scheduler: Arc<dyn WorkScheduler>,
         ) -> (Arc<dyn Subchannel>, SubchannelState) {
             unimplemented!()

@@ -35,14 +35,13 @@ use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 
 use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::TcpAddress;
 use crate::private::UnstableTrait;
 use crate::rt::BoxEndpoint;
@@ -154,7 +153,9 @@ impl Runtime for TokioRuntime {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| e.to_string())?;
-            let local_address = TcpAddress(listener.local_addr().map_err(|e| e.to_string())?);
+            let local_address = ArcAddress::new(TcpAddress(
+                listener.local_addr().map_err(|e| e.to_string())?,
+            ));
             Ok(Box::new(TokioTcpListener {
                 listener,
                 local_address,
@@ -189,15 +190,15 @@ impl StreamEndpoint<TcpStream> {
         let peer_addr = stream.peer_addr().map_err(|err| err.to_string())?;
         Ok(StreamEndpoint::new(
             stream,
-            Arc::new(TcpAddress(local_addr)),
-            Arc::new(TcpAddress(peer_addr)),
+            ArcAddress::new(TcpAddress(local_addr)),
+            ArcAddress::new(TcpAddress(peer_addr)),
         ))
     }
 }
 
 struct TokioTcpListener {
     listener: tokio::net::TcpListener,
-    local_address: TcpAddress,
+    local_address: ArcAddress,
 }
 
 #[crate::async_trait]
@@ -210,13 +211,13 @@ impl EndpointListener for TokioTcpListener {
             };
             return Ok(Box::new(StreamEndpoint::new(
                 stream,
-                Arc::new(TcpAddress(local_addr)),
-                Arc::new(TcpAddress(peer_addr)),
+                ArcAddress::new(TcpAddress(local_addr)),
+                ArcAddress::new(TcpAddress(peer_addr)),
             )));
         }
     }
 
-    fn local_address(&self) -> &dyn Address {
+    fn local_address(&self) -> &ArcAddress {
         &self.local_address
     }
 }

@@ -22,13 +22,11 @@
  *
  */
 
-use std::sync::Arc;
-
 use crate::client::name_resolution::NopResolver;
 use crate::client::name_resolution::ResolverBuilder;
 use crate::client::name_resolution::Target;
 use crate::client::name_resolution::global_registry;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::UnixAddress;
 
 pub(crate) fn reg() {
@@ -71,12 +69,12 @@ impl ResolverBuilder for Builder {
 /// - In the second form (`unix:///absolute_path`), the path must be absolute.
 ///   The last of the three slashes is treated as the root of the filesystem
 ///   path (e.g., `/absolute_path`).
-fn parse_target(target: &Target) -> Result<Arc<dyn Address>, String> {
+fn parse_target(target: &Target) -> Result<ArcAddress, String> {
     let host_port = target.authority_host_port();
     if !host_port.is_empty() {
         return Err(format!("invalid (non-empty) authority: {host_port}"));
     }
-    Ok(Arc::new(UnixAddress::from_pathname(target.path())))
+    Ok(ArcAddress::new(UnixAddress::from_pathname(target.path())))
 }
 
 #[cfg(test)]
@@ -110,7 +108,7 @@ mod tests {
 
         let update = update_rx.recv().await.unwrap();
         let want_endpoint = Endpoint {
-            addresses: vec![Arc::new(UnixAddress::from_pathname(want_addr))],
+            addresses: vec![ArcAddress::new(UnixAddress::from_pathname(want_addr))],
             ..Default::default()
         };
 

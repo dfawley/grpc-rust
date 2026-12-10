@@ -55,6 +55,7 @@ use tokio::task::JoinHandle;
 
 use super::HyperListener;
 use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
 use crate::core::RecvMessage;
 use crate::core::SendMessage;
@@ -179,8 +180,8 @@ pub fn valid_grpc_request() -> Request<Empty<Bytes>> {
 /// Creates a connected `(server, client)` endpoint pair over an in-memory stream.
 pub fn endpoint_pair() -> (BoxEndpoint, BoxEndpoint) {
     let (server, client) = duplex(64 * 1024);
-    let server_addr: Arc<dyn Address> = Arc::new(TestEndpointAddress("server"));
-    let client_addr: Arc<dyn Address> = Arc::new(TestEndpointAddress("client"));
+    let server_addr = ArcAddress::new(TestEndpointAddress("server"));
+    let client_addr = ArcAddress::new(TestEndpointAddress("client"));
     (
         Box::new(StreamEndpoint::new(
             server,
@@ -236,8 +237,10 @@ impl EndpointListener for EndpointsListener {
         }
     }
 
-    fn local_address(&self) -> &dyn Address {
-        &InMemoryAddress
+    fn local_address(&self) -> &ArcAddress {
+        static ADDR: std::sync::LazyLock<ArcAddress> =
+            std::sync::LazyLock::new(|| ArcAddress::new(InMemoryAddress));
+        &ADDR
     }
 }
 
