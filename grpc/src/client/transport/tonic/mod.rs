@@ -24,6 +24,7 @@
 
 use std::error::Error;
 use std::future::Future;
+use std::marker::PhantomData;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Context;
@@ -69,7 +70,7 @@ use crate::client::transport::TransportOptions;
 use crate::client::transport::http_connect::HttpConnectHandshaker;
 use crate::client::transport::registry::GLOBAL_TRANSPORT_REGISTRY;
 use crate::codec::BufCodec;
-use crate::core::ArcAddress;
+use crate::core::Address;
 use crate::core::ConnectionInfo;
 use crate::core::RecvMessage;
 use crate::core::SendMessage;
@@ -96,38 +97,98 @@ type BoxStream<T> = Pin<Box<dyn Stream<Item = Result<T, TonicStatus>> + Send>>;
 type BoxBuf = Box<dyn Buf + Send + Sync>;
 
 pub(crate) fn reg() {
-    GLOBAL_TRANSPORT_REGISTRY.add_transport(TcpAddress::NETWORK, TransportBuilder);
-    GLOBAL_TRANSPORT_REGISTRY.add_transport(UnixAddress::NETWORK, TransportBuilder);
-    GLOBAL_TRANSPORT_REGISTRY.add_transport(HttpProxyAddress::NETWORK, TransportBuilder);
+    GLOBAL_TRANSPORT_REGISTRY.add_transport(TransportBuilder::<TcpAddress>::new());
+    GLOBAL_TRANSPORT_REGISTRY.add_transport(TransportBuilder::<UnixAddress>::new());
+    GLOBAL_TRANSPORT_REGISTRY.add_transport(TransportBuilder::<HttpProxyAddress>::new());
 }
-
-/// The tonic-based HTTP/2 transport.  Connects to [`TcpAddress`]es,
-/// [`UnixAddress`]es, and [`HttpProxyAddress`]es (by tunneling through the
-/// proxy with HTTP CONNECT).
-struct TransportBuilder;
 
 type ConnectFuture = BoxFuture<'static, Result<Box<dyn GrpcEndpoint>, String>>;
 
-/// Opens a byte stream to `address`, which must be a [`TcpAddress`] or a
-/// [`UnixAddress`].
-fn connect_stream(
-    address: &ArcAddress,
-    runtime: &GrpcRuntime,
-    opts: &TransportOptions,
-) -> Result<ConnectFuture, String> {
-    if let Some(tcp) = address.downcast_ref::<TcpAddress>() {
-        return Ok(runtime.tcp_stream(
-            tcp.0,
+/// An address type that the tonic transport can open a byte stream to.
+trait StreamAddress: Address {
+    /// Opens a byte stream for connecting to this address.
+    fn connect_stream(
+        &self,
+        runtime: &GrpcRuntime,
+        opts: &TransportOptions,
+    ) -> Result<ConnectFuture, String>;
+
+    /// Returns the credentials used to perform the handshake on the stream
+    /// returned by [`connect_stream`](Self::connect_stream).
+    fn handshake_credentials(
+        &self,
+        credentials: &Arc<dyn ChannelCredentials>,
+    ) -> Arc<dyn ChannelCredentials> {
+        credentials.clone()
+    }
+}
+
+impl StreamAddress for TcpAddress {
+    fn connect_stream(
+        &self,
+        runtime: &GrpcRuntime,
+        opts: &TransportOptions,
+    ) -> Result<ConnectFuture, String> {
+        Ok(runtime.tcp_stream(
+            self.0,
             TcpOptions {
                 enable_nodelay: opts.tcp_nodelay,
                 keepalive: opts.tcp_keepalive,
             },
-        ));
+        ))
     }
-    if let Some(unix) = address.downcast_ref::<UnixAddress>() {
-        return Ok(runtime.unix_stream(unix.to_path_buf()?, UnixSocketOptions::default()));
+}
+
+impl StreamAddress for UnixAddress {
+    fn connect_stream(
+        &self,
+        runtime: &GrpcRuntime,
+        _opts: &TransportOptions,
+    ) -> Result<ConnectFuture, String> {
+        Ok(runtime.unix_stream(self.to_path_buf()?, UnixSocketOptions::default()))
     }
-    Err(format!("unsupported address type: {address:?}"))
+}
+
+/// Proxied addresses are dialed at the proxy, and the tunnel through the proxy
+/// is established with HTTP CONNECT as part of the credentials handshake.
+impl StreamAddress for HttpProxyAddress {
+    fn connect_stream(
+        &self,
+        runtime: &GrpcRuntime,
+        opts: &TransportOptions,
+    ) -> Result<ConnectFuture, String> {
+        let proxy = self.proxy_address();
+        if let Some(tcp) = proxy.downcast_ref::<TcpAddress>() {
+            return tcp.connect_stream(runtime, opts);
+        }
+        if let Some(unix) = proxy.downcast_ref::<UnixAddress>() {
+            return unix.connect_stream(runtime, opts);
+        }
+        Err(format!("unsupported proxy address type: {proxy:?}"))
+    }
+
+    fn handshake_credentials(
+        &self,
+        credentials: &Arc<dyn ChannelCredentials>,
+    ) -> Arc<dyn ChannelCredentials> {
+        Arc::new(HttpConnectHandshaker::new(
+            credentials.clone(),
+            self.options(),
+        ))
+    }
+}
+
+/// The tonic-based HTTP/2 transport for addresses of type `A`.
+struct TransportBuilder<A> {
+    _address: PhantomData<fn(&A)>,
+}
+
+impl<A> TransportBuilder<A> {
+    fn new() -> Self {
+        Self {
+            _address: PhantomData,
+        }
+    }
 }
 
 struct TonicTransport {
@@ -406,12 +467,13 @@ impl Drop for TonicRecvStream {
     }
 }
 
-impl Transport for TransportBuilder {
+impl<A: StreamAddress> Transport for TransportBuilder<A> {
+    type Address = A;
     type Service = TonicTransport;
 
     async fn connect(
         &self,
-        address: &ArcAddress,
+        address: &A,
         runtime: GrpcRuntime,
         security_info: &SecurityOpts,
         opts: &TransportOptions,
@@ -448,20 +510,9 @@ impl Transport for TransportBuilder {
             settings.max_header_list_size(val);
         }
 
-        // Proxied addresses are dialed at the proxy, and the proxy's tunnel is
-        // established as part of the credentials handshake.
-        let (stream_address, credentials): (&ArcAddress, Arc<dyn ChannelCredentials>) =
-            match address.downcast_ref::<HttpProxyAddress>() {
-                Some(proxy) => (
-                    proxy.proxy_address(),
-                    Arc::new(HttpConnectHandshaker::new(
-                        security_info.credentials.clone(),
-                        proxy.options(),
-                    )),
-                ),
-                None => (address, security_info.credentials.clone()),
-            };
-        let transport = connect_stream(stream_address, &runtime, opts)?.await?;
+        let transport_fut = address.connect_stream(&runtime, opts)?;
+        let transport = transport_fut.await?;
+        let credentials = address.handshake_credentials(&security_info.credentials);
         let handshake_ouput = credentials
             .connect(
                 &security_info.authority,

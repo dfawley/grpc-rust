@@ -106,7 +106,7 @@ enum InMemoryResponseStreamItem {
     Message(Box<dyn Buf + Send + Sync>),
 }
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct InMemoryAddress {
+pub(crate) struct InMemoryAddress {
     id: String,
 }
 
@@ -431,11 +431,12 @@ impl ClientRecvStream for InMemoryClientRecvStream {
 pub struct InMemoryTransport {}
 
 impl Transport for InMemoryTransport {
+    type Address = InMemoryAddress;
     type Service = InMemoryConnection;
 
     async fn connect(
         &self,
-        address: &ArcAddress,
+        address: &InMemoryAddress,
         _runtime: GrpcRuntime,
         _security_opts: &SecurityOpts,
         _options: &TransportOptions,
@@ -447,9 +448,7 @@ impl Transport for InMemoryTransport {
         ),
         String,
     > {
-        let inmem = address
-            .downcast_ref::<InMemoryAddress>()
-            .ok_or_else(|| format!("expected InMemoryAddress, got {address:?}"))?;
+        let inmem = address;
         let target = &inmem.id;
         let listeners = LISTENERS.lock().unwrap();
         let s = listeners
@@ -522,7 +521,7 @@ impl Resolver for InMemoryResolver {
 }
 
 pub fn reg() {
-    GLOBAL_TRANSPORT_REGISTRY.add_transport("inmemory", InMemoryTransport {});
+    GLOBAL_TRANSPORT_REGISTRY.add_transport(InMemoryTransport {});
     global_resolver_registry().add_builder(Box::new(InMemoryResolverBuilder {}));
 }
 

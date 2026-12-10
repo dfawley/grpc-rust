@@ -58,7 +58,6 @@ use crate::client::SendStream as _;
 use crate::client::Trailers;
 use crate::client::boxed::BoxInvoker;
 use crate::client::transport::SecurityOpts;
-use crate::client::transport::Transport as _;
 use crate::client::transport::TransportOptions;
 use crate::client::transport::registry::GLOBAL_TRANSPORT_REGISTRY;
 use crate::core::ArcAddress;
@@ -136,7 +135,7 @@ pub(crate) async fn tonic_transport_rpc() {
     println!("EchoServer listening on: {addr}");
 
     let builder = GLOBAL_TRANSPORT_REGISTRY
-        .get_transport(TcpAddress::NETWORK)
+        .get_transport(&ArcAddress::new(TcpAddress(addr)))
         .unwrap();
     let config = Arc::new(TransportOptions::default());
     let securty_opts = SecurityOpts {
@@ -636,7 +635,7 @@ async fn tonic_transport_invalid_base64_headers() {
     let addr = server.addr();
 
     let builder = GLOBAL_TRANSPORT_REGISTRY
-        .get_transport(TcpAddress::NETWORK)
+        .get_transport(&ArcAddress::new(TcpAddress(addr)))
         .unwrap();
     let config = Arc::new(TransportOptions::default());
     let securty_opts = SecurityOpts {
@@ -696,7 +695,7 @@ async fn tonic_transport_recv_drop_cancels_send() {
     let addr = server.addr();
 
     let builder = GLOBAL_TRANSPORT_REGISTRY
-        .get_transport(TcpAddress::NETWORK)
+        .get_transport(&ArcAddress::new(TcpAddress(addr)))
         .unwrap();
     let config = Arc::new(TransportOptions::default());
     let securty_opts = SecurityOpts {
@@ -1004,7 +1003,7 @@ async fn tonic_transport_recv_drop_sends_rst_stream() {
     });
 
     let builder = GLOBAL_TRANSPORT_REGISTRY
-        .get_transport(TcpAddress::NETWORK)
+        .get_transport(&ArcAddress::new(TcpAddress(addr)))
         .unwrap();
     let config = Arc::new(TransportOptions::default());
     let securty_opts = SecurityOpts {
@@ -1053,7 +1052,7 @@ async fn connect_transport(
     addr: SocketAddr,
 ) -> (BoxInvoker, oneshot::Receiver<Result<(), String>>) {
     let builder = GLOBAL_TRANSPORT_REGISTRY
-        .get_transport(TcpAddress::NETWORK)
+        .get_transport(&ArcAddress::new(TcpAddress(addr)))
         .unwrap();
     let security_opts = SecurityOpts {
         credentials: LocalChannelCredentials::new_arc(),

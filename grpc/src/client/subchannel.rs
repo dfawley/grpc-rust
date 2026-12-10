@@ -55,7 +55,6 @@ use crate::client::load_balancing::subchannel::private::Sealed;
 use crate::client::stream_util::FailingRecvStream;
 use crate::client::transport::ArcTransport;
 use crate::client::transport::SecurityOpts;
-use crate::client::transport::Transport as _;
 use crate::client::transport::TransportOptions;
 use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
