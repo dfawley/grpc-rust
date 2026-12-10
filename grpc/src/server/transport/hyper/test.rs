@@ -201,11 +201,7 @@ impl std::fmt::Display for TestEndpointAddress {
     }
 }
 
-impl Address for TestEndpointAddress {
-    fn network(&self) -> &str {
-        "test"
-    }
-}
+impl Address for TestEndpointAddress {}
 
 /// Local address of an [`EndpointsListener`], which has no socket.
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -217,11 +213,7 @@ impl std::fmt::Display for InMemoryAddress {
     }
 }
 
-impl Address for InMemoryAddress {
-    fn network(&self) -> &str {
-        "inmemory"
-    }
-}
+impl Address for InMemoryAddress {}
 
 /// An [`EndpointListener`] that yields the endpoints sent on its channel. Once
 /// the sender is dropped, `accept` waits forever, like a real listener with no
@@ -1714,8 +1706,8 @@ async fn unix_listener_reports_unix_connection_info_to_handler() {
     let info = info_rx.await.unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(info.local_address().network(), UnixAddress::NETWORK);
-    assert_eq!(info.remote_address().network(), UnixAddress::NETWORK);
+    assert!(info.local_address().is::<UnixAddress>());
+    assert!(info.remote_address().is::<UnixAddress>());
     assert_eq!(
         info.local_address()
             .downcast_ref::<UnixAddress>()

@@ -234,20 +234,14 @@ async fn grpc_invoke_tonic_unary() {
     assert_eq!(resp.message, "hello interop");
 
     let connection_info = headers.connection_info();
-    assert_eq!(
-        connection_info.local_address().network(),
-        TcpAddress::NETWORK
-    );
+    assert!(connection_info.local_address().is::<TcpAddress>());
     let local_addr = connection_info
         .local_address()
         .downcast_ref::<TcpAddress>()
         .unwrap()
         .0;
     assert_eq!(local_addr.ip(), addr.ip());
-    assert_eq!(
-        connection_info.remote_address().network(),
-        TcpAddress::NETWORK
-    );
+    assert!(connection_info.remote_address().is::<TcpAddress>());
     assert_eq!(
         connection_info
             .remote_address()
@@ -299,10 +293,7 @@ mod unix_tests {
         assert!(trailers.status().is_ok());
 
         let connection_info = headers.connection_info();
-        assert_eq!(
-            connection_info.local_address().network(),
-            UnixAddress::NETWORK
-        );
+        assert!(connection_info.local_address().is::<UnixAddress>());
         // The client end of a Unix connection is unnamed.
         assert!(
             connection_info
@@ -310,10 +301,7 @@ mod unix_tests {
                 .downcast_ref::<UnixAddress>()
                 .is_some_and(|a| a.is_unnamed())
         );
-        assert_eq!(
-            connection_info.remote_address().network(),
-            UnixAddress::NETWORK
-        );
+        assert!(connection_info.remote_address().is::<UnixAddress>());
         assert_eq!(
             connection_info
                 .remote_address()
@@ -442,10 +430,7 @@ async fn grpc_invoke_failure_cases() {
             .connection_info()
             .as_ref()
             .expect("connection_info should be present in trailers");
-        assert_eq!(
-            connection_info.remote_address().network(),
-            TcpAddress::NETWORK
-        );
+        assert!(connection_info.remote_address().is::<TcpAddress>());
         assert_eq!(
             connection_info
                 .remote_address()
@@ -486,10 +471,7 @@ async fn grpc_invoke_failure_cases() {
             .connection_info()
             .as_ref()
             .expect("connection_info should be present in trailers");
-        assert_eq!(
-            connection_info.remote_address().network(),
-            TcpAddress::NETWORK
-        );
+        assert!(connection_info.remote_address().is::<TcpAddress>());
         assert_eq!(
             connection_info
                 .remote_address()
@@ -530,10 +512,7 @@ async fn grpc_invoke_failure_cases() {
             .connection_info()
             .as_ref()
             .expect("connection_info should be present in trailers");
-        assert_eq!(
-            connection_info.remote_address().network(),
-            TcpAddress::NETWORK
-        );
+        assert!(connection_info.remote_address().is::<TcpAddress>());
         assert_eq!(
             connection_info
                 .remote_address()
@@ -856,10 +835,7 @@ async fn trailers_only_metadata() {
         .connection_info()
         .as_ref()
         .expect("trailers should contain connection_info in trailers-only response");
-    assert_eq!(
-        connection_info.remote_address().network(),
-        TcpAddress::NETWORK
-    );
+    assert!(connection_info.remote_address().is::<TcpAddress>());
     assert_eq!(
         connection_info
             .remote_address()

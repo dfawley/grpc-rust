@@ -234,11 +234,7 @@ mod test {
                 f.write_str("unknown")
             }
         }
-        impl Address for UnknownAddress {
-            fn network(&self) -> &str {
-                "unknown"
-            }
-        }
+        impl Address for UnknownAddress {}
         assert!(level(UnknownAddress).is_err());
     }
 

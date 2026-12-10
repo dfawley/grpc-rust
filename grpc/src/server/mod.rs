@@ -956,11 +956,7 @@ mod tests {
         }
     }
 
-    impl Address for MockAddress {
-        fn network(&self) -> &str {
-            "mock"
-        }
-    }
+    impl Address for MockAddress {}
 
     /// A mock listener that records when it is dropped via an atomic flag,
     /// and yields [`MockTransport`]s from a channel.

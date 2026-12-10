@@ -116,11 +116,7 @@ impl std::fmt::Display for InMemoryAddress {
     }
 }
 
-impl Address for InMemoryAddress {
-    fn network(&self) -> &str {
-        "inmemory"
-    }
-}
+impl Address for InMemoryAddress {}
 
 #[derive(Clone)]
 pub struct InMemoryListener {
@@ -583,7 +579,7 @@ mod tests {
         use crate::server::Listener;
         let listener = InMemoryListener::new();
         let addr = listener.local_address();
-        assert_eq!(addr.network(), "inmemory");
+        assert!(addr.is::<InMemoryAddress>());
         let debug = format!("{addr:?}");
         assert!(
             debug.contains("id:"),

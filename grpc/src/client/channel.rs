@@ -1140,11 +1140,7 @@ mod tests {
                 f.write_str("unknown")
             }
         }
-        impl crate::core::Address for UnknownAddress {
-            fn network(&self) -> &str {
-                "unknown"
-            }
-        }
+        impl crate::core::Address for UnknownAddress {}
 
         let runtime = test_runtime();
         let (scheme, mut resolver_rx) = FakeResolverBuilder::register();

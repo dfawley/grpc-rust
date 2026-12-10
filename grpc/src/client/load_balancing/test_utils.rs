@@ -64,25 +64,13 @@ pub fn new_request_headers() -> RequestHeaders {
 /// A simple string-backed [`Address`] for unit tests.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TestAddress {
-    network: &'static str,
     addr: String,
 }
 
 impl TestAddress {
-    /// Creates a new `TestAddress` with the `"test"` network type.
+    /// Creates a new `TestAddress`.
     pub fn new(addr: impl Into<String>) -> Self {
-        Self {
-            network: "test",
-            addr: addr.into(),
-        }
-    }
-
-    /// Creates a new `TestAddress` with a custom network type.
-    pub fn with_network(network: &'static str, addr: impl Into<String>) -> Self {
-        Self {
-            network,
-            addr: addr.into(),
-        }
+        Self { addr: addr.into() }
     }
 }
 
@@ -92,11 +80,7 @@ impl std::fmt::Display for TestAddress {
     }
 }
 
-impl Address for TestAddress {
-    fn network(&self) -> &str {
-        self.network
-    }
-}
+impl Address for TestAddress {}
 
 /// Convenience helper constructing an `ArcAddress` from a string.
 pub fn test_address(addr: impl Into<String>) -> ArcAddress {

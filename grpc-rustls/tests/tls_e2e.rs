@@ -171,20 +171,14 @@ async fn grpc_invoke_tonic_unary_tls() {
     assert_eq!(resp.message, "hello interop tls");
 
     let connection_info = headers.connection_info();
-    assert_eq!(
-        connection_info.local_address().network(),
-        TcpAddress::NETWORK
-    );
+    assert!(connection_info.local_address().is::<TcpAddress>());
     let local_addr = connection_info
         .local_address()
         .downcast_ref::<TcpAddress>()
         .expect("expected TcpAddress")
         .0;
     assert_eq!(local_addr.ip(), addr.ip());
-    assert_eq!(
-        connection_info.remote_address().network(),
-        TcpAddress::NETWORK
-    );
+    assert!(connection_info.remote_address().is::<TcpAddress>());
     assert_eq!(
         connection_info
             .remote_address()

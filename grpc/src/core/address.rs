@@ -70,11 +70,11 @@ mod sealed {
 /// Addresses are passed around type-erased as [`ArcAddress`]; use
 /// [`ArcAddress::downcast_ref`] to access the concrete type.
 ///
+/// On the client, the concrete type of an address selects the transport used
+/// to connect to it.
+///
 /// This is analogous to Go's `net.Addr` interface.
-pub trait Address: sealed::DynEqHash + fmt::Debug + fmt::Display + Send + Sync + 'static {
-    /// Returns the network type (e.g. `"tcp"`, `"unix"`, `"inmemory"`).
-    fn network(&self) -> &str;
-}
+pub trait Address: sealed::DynEqHash + fmt::Debug + fmt::Display + Send + Sync + 'static {}
 
 impl PartialEq for dyn Address + '_ {
     fn eq(&self, other: &Self) -> bool {
@@ -117,12 +117,6 @@ impl ArcAddress {
     /// `T`.
     pub fn downcast_ref<T: Address>(&self) -> Option<&T> {
         (&*self.0 as &dyn Any).downcast_ref()
-    }
-
-    /// Returns the network type of the underlying address (see
-    /// [`Address::network`]).
-    pub fn network(&self) -> &str {
-        self.0.network()
     }
 
     /// Returns `true` if the concrete type of the underlying address is `T`.
@@ -195,9 +189,6 @@ impl fmt::Display for ArcAddress {
 pub struct TcpAddress(pub SocketAddr);
 
 impl TcpAddress {
-    /// The network identifier returned by [`Address::network`].
-    pub const NETWORK: &str = "tcp";
-
     /// Creates a new `TcpAddress` from a [`SocketAddr`].
     pub const fn new(addr: SocketAddr) -> Self {
         Self(addr)
@@ -227,11 +218,7 @@ impl fmt::Display for TcpAddress {
     }
 }
 
-impl Address for TcpAddress {
-    fn network(&self) -> &str {
-        Self::NETWORK
-    }
-}
+impl Address for TcpAddress {}
 
 // ---------------------------------------------------------------------------
 // UnixAddress
@@ -255,9 +242,6 @@ enum UnixAddressKind {
 }
 
 impl UnixAddress {
-    /// The network identifier returned by [`Address::network`].
-    pub const NETWORK: &str = "unix";
-
     /// Creates a pathname Unix domain socket address.
     pub fn from_pathname(path: impl Into<PathBuf>) -> Self {
         Self {
@@ -372,11 +356,7 @@ impl fmt::Display for UnixAddress {
     }
 }
 
-impl Address for UnixAddress {
-    fn network(&self) -> &str {
-        Self::NETWORK
-    }
-}
+impl Address for UnixAddress {}
 
 #[cfg(test)]
 mod tests {
@@ -395,10 +375,9 @@ mod tests {
     // -- TcpAddress --
 
     #[test]
-    fn tcp_address_network_display_debug() {
+    fn tcp_address_display_debug() {
         let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
         let tcp = TcpAddress::new(addr);
-        assert_eq!(tcp.network(), "tcp");
         assert_eq!(tcp.socket_addr(), addr);
         assert_eq!(tcp.to_string(), "127.0.0.1:8080");
         assert!(format!("{tcp:?}").contains("127.0.0.1:8080"));
@@ -411,7 +390,6 @@ mod tests {
         let addr: SocketAddr = "[::1]:443".parse().unwrap();
         let tcp = TcpAddress(addr);
         let arc = ArcAddress::new(tcp);
-        assert_eq!(arc.network(), "tcp");
         assert!(arc.is::<TcpAddress>());
         assert!(!arc.is::<UnixAddress>());
         assert_eq!(arc.downcast_ref::<TcpAddress>(), Some(&tcp));
@@ -438,7 +416,6 @@ mod tests {
     #[test]
     fn unix_address_pathname() {
         let addr = UnixAddress::from_pathname("/tmp/grpc.sock");
-        assert_eq!(addr.network(), "unix");
         assert_eq!(addr.as_pathname(), Some(Path::new("/tmp/grpc.sock")));
         assert_eq!(addr.as_abstract_name(), None);
         assert!(!addr.is_unnamed());
@@ -457,7 +434,6 @@ mod tests {
     #[test]
     fn unix_address_abstract() {
         let addr = UnixAddress::from_abstract_name(b"grpc-test");
-        assert_eq!(addr.network(), "unix");
         assert_eq!(addr.as_pathname(), None);
         assert_eq!(addr.as_abstract_name(), Some(&b"grpc-test"[..]));
         assert!(!addr.is_unnamed());
@@ -469,7 +445,6 @@ mod tests {
     #[test]
     fn unix_address_unnamed() {
         let addr = UnixAddress::unnamed();
-        assert_eq!(addr.network(), "unix");
         assert_eq!(addr.as_pathname(), None);
         assert_eq!(addr.as_abstract_name(), None);
         assert!(addr.is_unnamed());
@@ -527,11 +502,7 @@ mod tests {
                 f.write_str(&self.0)
             }
         }
-        impl Address for CustomA {
-            fn network(&self) -> &str {
-                "custom"
-            }
-        }
+        impl Address for CustomA {}
 
         #[derive(Debug, PartialEq, Eq, Hash)]
         struct CustomB(String);
@@ -540,11 +511,7 @@ mod tests {
                 f.write_str(&self.0)
             }
         }
-        impl Address for CustomB {
-            fn network(&self) -> &str {
-                "custom"
-            }
-        }
+        impl Address for CustomB {}
 
         let ca = ArcAddress::new(CustomA("same".into()));
         let cb = ArcAddress::new(CustomB("same".into()));

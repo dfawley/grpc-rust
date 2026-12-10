@@ -263,9 +263,6 @@ pub(crate) struct HttpProxyAddress {
 }
 
 impl HttpProxyAddress {
-    /// The network identifier returned by [`Address::network`].
-    pub(crate) const NETWORK: &str = "http-connect";
-
     /// Wraps `proxy_address` with HTTP `CONNECT` proxy `options`.
     pub(crate) fn new(proxy_address: ArcAddress, options: Arc<ProxyOptions>) -> Self {
         Self {
@@ -296,8 +293,4 @@ impl std::fmt::Display for HttpProxyAddress {
     }
 }
 
-impl Address for HttpProxyAddress {
-    fn network(&self) -> &str {
-        Self::NETWORK
-    }
-}
+impl Address for HttpProxyAddress {}

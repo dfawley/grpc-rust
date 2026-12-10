@@ -184,8 +184,7 @@ impl SubchannelEntry {
 enum AddressFamily {
     Ipv4,
     Ipv6,
-    /// Not an IP address and port of the TCP network type, e.g. a hostname or
-    /// a Unix socket path.
+    /// Not a `TcpAddress`, e.g. a Unix socket path.
     // Neither gRFC A61 nor RFC 8305 specifies how to handle non-IP addresses;
     // grouping them into a third family that participates in interleaving is
     // intentional and matches Go.
@@ -1290,17 +1289,14 @@ mod test {
         );
     }
 
-    // An address of a network type other than TCP is not treated as an IP
+    // An address whose type is not `TcpAddress` is not treated as an IP
     // address for interleaving, even if it formats like one.
     #[tokio::test(start_paused = true)]
-    async fn test_pick_first_interleaving_non_tcp_network_type() {
+    async fn test_pick_first_interleaving_non_tcp_address_type() {
         let mut env = new_env();
         let mut endpoints = create_endpoints(&["1.1.1.1:1", "2.2.2.2:2", "3.3.3.3:3"]);
         endpoints[2].addresses[0] = ArcAddress::new(
-            crate::client::load_balancing::test_utils::TestAddress::with_network(
-                "custom",
-                "3.3.3.3:3",
-            ),
+            crate::client::load_balancing::test_utils::TestAddress::new("3.3.3.3:3"),
         );
         env.send_resolver_update(endpoints).unwrap();
         // 3.3.3.3:3 is not in the IPv4 family, so it is interleaved with the
