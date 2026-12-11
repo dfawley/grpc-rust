@@ -32,8 +32,8 @@ use crate::async_trait;
 use crate::client::Invoke;
 use crate::client::boxed::BoxInvoker;
 use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
-use crate::core::ProxyOptions;
 use crate::credentials::ChannelCredentials;
 use crate::credentials::client::ClientHandshakeInfo;
 use crate::credentials::common::Authority;
@@ -79,13 +79,21 @@ impl Default for TransportOptions {
     }
 }
 
+/// A client transport that connects to addresses of type
+/// [`Transport::Address`].
+///
+/// Transports are registered in a [`TransportRegistry`] keyed by their address
+/// type, and the channel selects the transport for a subchannel based on the
+/// concrete type of the subchannel's address.
 #[trait_variant::make(Send)]
 pub(crate) trait Transport: Sync {
+    /// The concrete address type this transport connects to.
+    type Address: Address;
     type Service: Invoke + 'static;
 
     async fn connect(
         &self,
-        address: &Address,
+        address: &Self::Address,
         runtime: GrpcRuntime,
         security_opts: &SecurityOpts,
         opts: &TransportOptions,
@@ -99,25 +107,28 @@ pub(crate) trait Transport: Sync {
     >;
 }
 
-/// A dyn-compatible version of [`Transport`].
+type ConnectResult = Result<
+    (
+        BoxInvoker,
+        ConnectionInfo,
+        oneshot::Receiver<Result<(), String>>,
+    ),
+    String,
+>;
+
+/// A dyn-compatible version of [`Transport`] that accepts any
+/// [`ArcAddress`].
 ///
 /// To erase a [`Transport`], use [`ArcTransport::new`].
 #[async_trait]
 trait DynTransport: Send + Sync {
     async fn dyn_connect(
         &self,
-        address: &Address,
+        address: &ArcAddress,
         runtime: GrpcRuntime,
         security_opts: &SecurityOpts,
         opts: &TransportOptions,
-    ) -> Result<
-        (
-            BoxInvoker,
-            ConnectionInfo,
-            oneshot::Receiver<Result<(), String>>,
-        ),
-        String,
-    >;
+    ) -> ConnectResult;
 }
 
 /// Every [`Transport`] is a [`DynTransport`]; the connections it returns are
@@ -126,18 +137,17 @@ trait DynTransport: Send + Sync {
 impl<T: Transport> DynTransport for T {
     async fn dyn_connect(
         &self,
-        address: &Address,
+        address: &ArcAddress,
         runtime: GrpcRuntime,
         security_opts: &SecurityOpts,
         opts: &TransportOptions,
-    ) -> Result<
-        (
-            BoxInvoker,
-            ConnectionInfo,
-            oneshot::Receiver<Result<(), String>>,
-        ),
-        String,
-    > {
+    ) -> ConnectResult {
+        let address = address.downcast_ref::<T::Address>().ok_or_else(|| {
+            format!(
+                "transport for {} cannot connect to address {address:?}",
+                std::any::type_name::<T::Address>()
+            )
+        })?;
         let (i, sc, rx) = self.connect(address, runtime, security_opts, opts).await?;
         Ok((BoxInvoker::new(i), sc, rx))
     }
@@ -156,6 +166,43 @@ impl ArcTransport {
     pub(crate) fn new<T: Transport + 'static>(transport: T) -> Self {
         Self(Arc::new(transport))
     }
+
+    /// Returns an `ArcTransport` whose connection attempts always fail with
+    /// `err`.  Used when no transport is available for an address, so that
+    /// its subchannel reports TRANSIENT_FAILURE instead of panicking.
+    pub(crate) fn failing(err: String) -> Self {
+        Self(Arc::new(FailingTransport(err)))
+    }
+
+    /// Connects to `address`, which must be of the wrapped transport's
+    /// [`Transport::Address`] type.
+    pub(crate) async fn connect(
+        &self,
+        address: &ArcAddress,
+        runtime: GrpcRuntime,
+        security_opts: &SecurityOpts,
+        opts: &TransportOptions,
+    ) -> ConnectResult {
+        self.0
+            .dyn_connect(address, runtime, security_opts, opts)
+            .await
+    }
+}
+
+/// A [`DynTransport`] whose connection attempts always fail.
+struct FailingTransport(String);
+
+#[async_trait]
+impl DynTransport for FailingTransport {
+    async fn dyn_connect(
+        &self,
+        _address: &ArcAddress,
+        _runtime: GrpcRuntime,
+        _security_opts: &SecurityOpts,
+        _opts: &TransportOptions,
+    ) -> ConnectResult {
+        Err(self.0.clone())
+    }
 }
 
 impl Debug for ArcTransport {
@@ -164,44 +211,9 @@ impl Debug for ArcTransport {
     }
 }
 
-impl Transport for ArcTransport {
-    type Service = BoxInvoker;
-
-    async fn connect(
-        &self,
-        address: &Address,
-        runtime: GrpcRuntime,
-        security_opts: &SecurityOpts,
-        opts: &TransportOptions,
-    ) -> Result<
-        (
-            Self::Service,
-            ConnectionInfo,
-            oneshot::Receiver<Result<(), String>>,
-        ),
-        String,
-    > {
-        self.0
-            .dyn_connect(address, runtime, security_opts, opts)
-            .await
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct SecurityOpts {
     pub(crate) credentials: Arc<dyn ChannelCredentials>,
     pub(crate) authority: Authority,
     pub(crate) handshake_info: ClientHandshakeInfo,
-}
-
-impl ProxyOptions {
-    /// Extracts `ProxyOptions` from the given `Address` attributes, if present.
-    pub(crate) fn from_addr(addr: &Address) -> Option<&Self> {
-        addr.attributes.get::<Arc<Self>>().map(AsRef::as_ref)
-    }
-
-    /// Adds these `ProxyOptions` to the given `Address` attributes.
-    pub(crate) fn add_to_addr(addr: &mut Address, options: Arc<Self>) {
-        addr.attributes = addr.attributes.add(options);
-    }
 }

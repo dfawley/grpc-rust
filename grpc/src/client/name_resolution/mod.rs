@@ -45,7 +45,7 @@ use crate::attributes::Attributes;
 use crate::attributes::RawAttributes;
 use crate::client::service_config::ParseResult;
 use crate::client::service_config::ServiceConfig;
-use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::rt::GrpcRuntime;
 
 mod backoff;
@@ -375,7 +375,7 @@ impl ResolverUpdate {
 #[non_exhaustive]
 pub struct Endpoint {
     /// Addresses contains a list of addresses used to access this endpoint.
-    pub addresses: Vec<Address>,
+    pub addresses: Vec<ArcAddress>,
 
     /// Attributes contains arbitrary data about this endpoint intended for
     /// consumption by the LB policy.
@@ -387,14 +387,6 @@ impl Hash for Endpoint {
         self.addresses.hash(state);
     }
 }
-
-/// Indicates the address is an IPv4 or IPv6 address that should be connected to
-/// via TCP/IP.
-pub static TCP_IP_NETWORK_TYPE: &str = "tcp";
-
-/// Indicates the address is a local filesystem path or abstract name that
-/// should be connected to via a UNIX domain socket.
-pub static UNIX_NETWORK_TYPE: &str = "unix";
 
 // A resolver that returns the same result every time its work method is called.
 // It can be used to return an error to the channel when a resolver fails to
@@ -424,7 +416,7 @@ impl NopResolver {
         })
     }
 
-    fn new_with_addr(addr: Address, options: ResolverOptions) -> Box<dyn Resolver> {
+    fn new_with_addr(addr: ArcAddress, options: ResolverOptions) -> Box<dyn Resolver> {
         options.work_scheduler.schedule_work();
         Box::new(NopResolver {
             update: Some(ResolverUpdate {
@@ -440,13 +432,7 @@ impl NopResolver {
 
 #[cfg(test)]
 mod test {
-    use std::collections::HashMap;
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::Hash;
-    use std::hash::Hasher;
-
     use super::*;
-    use crate::byte_str::ByteStr;
 
     #[test]
     pub fn parse_target() {
@@ -529,88 +515,6 @@ mod test {
                 .unwrap_err()
                 .contains("invalid UTF-8 character in target path")
         );
-    }
-
-    // This test ensures that the Address struct correctly maintains its
-    // asymmetric PartialEq and Hash contracts.
-    // Specifically, two addresses with the same physical coordinates but
-    // different metadata attributes must hash to the same HashMap bucket
-    // (intentional collision) but fail strict equality, forcing collection
-    // layers (e.g., load balancers and connection pools) to safely treat them
-    // as distinct endpoints without corrupting the map.
-    #[test]
-    fn test_address_hashmap_asymmetric_collision() {
-        let addr_base = "127.0.0.1:8080";
-
-        // Address A: without metadata attributes
-        let addr_a = Address {
-            network_type: "tcp",
-            address: ByteStr::from(addr_base.to_string()),
-            attributes: Attributes::new(),
-        };
-
-        // Address B: with metadata attributes
-        let attrs = Attributes::new().add("metadata_payload".to_string());
-        let addr_b = Address {
-            network_type: "tcp",
-            address: ByteStr::from(addr_base.to_string()),
-            attributes: attrs,
-        };
-
-        // Hashing must ignore attributes (intentional collision)
-        let mut hasher_a = DefaultHasher::new();
-        let mut hasher_b = DefaultHasher::new();
-        addr_a.hash(&mut hasher_a);
-        addr_b.hash(&mut hasher_b);
-        assert_eq!(
-            hasher_a.finish(),
-            hasher_b.finish(),
-            "Identical Address hashes must route to the same HashMap memory bucket!"
-        );
-
-        let hash_a = hasher_a.finish();
-
-        // Verify that changing network_type changes the hash
-        let addr_diff_net = Address {
-            network_type: "uds",
-            address: ByteStr::from(addr_base.to_string()),
-            attributes: Attributes::new(),
-        };
-        let mut hasher_diff_net = DefaultHasher::new();
-        addr_diff_net.hash(&mut hasher_diff_net);
-        assert_ne!(
-            hash_a,
-            hasher_diff_net.finish(),
-            "Changing network_type must change the hash!"
-        );
-
-        // Verify that changing address changes the hash
-        let addr_diff_addr = Address {
-            network_type: "tcp",
-            address: ByteStr::from("127.0.0.1:8081".to_string()),
-            attributes: Attributes::new(),
-        };
-        let mut hasher_diff_addr = DefaultHasher::new();
-        addr_diff_addr.hash(&mut hasher_diff_addr);
-        assert_ne!(
-            hash_a,
-            hasher_diff_addr.finish(),
-            "Changing address must change the hash!"
-        );
-
-        // Map Functional Verification
-        let mut map = HashMap::new();
-        map.insert(addr_a.clone(), "subchannel_a");
-
-        // Removing using B (different attributes) should fail.
-        assert!(
-            map.remove(&addr_b).is_none(),
-            "HashMap incorrectly matched key despite mismatched attributes!"
-        );
-
-        // Removing using A (same attributes) should succeed.
-        assert_eq!(map.remove(&addr_a), Some("subchannel_a"));
-        assert!(map.is_empty());
     }
 
     struct TestResolverBuilder;

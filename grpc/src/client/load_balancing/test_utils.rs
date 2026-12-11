@@ -54,16 +54,43 @@ use crate::client::load_balancing::subchannel::SubchannelUpdate;
 use crate::client::name_resolution::Endpoint;
 use crate::client::name_resolution::ResolverUpdate;
 use crate::core::Address;
+use crate::core::ArcAddress;
 use crate::status::StatusCodeError;
 
 pub fn new_request_headers() -> RequestHeaders {
     RequestHeaders::default()
 }
 
+/// A simple string-backed [`Address`] for unit tests.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TestAddress {
+    addr: String,
+}
+
+impl TestAddress {
+    /// Creates a new `TestAddress`.
+    pub fn new(addr: impl Into<String>) -> Self {
+        Self { addr: addr.into() }
+    }
+}
+
+impl std::fmt::Display for TestAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.addr)
+    }
+}
+
+impl Address for TestAddress {}
+
+/// Convenience helper constructing an `ArcAddress` from a string.
+pub fn test_address(addr: impl Into<String>) -> ArcAddress {
+    ArcAddress::new(TestAddress::new(addr))
+}
+
 // A test subchannel that forwards connect calls to a channel.
 // This allows tests to verify when a subchannel is asked to connect.
 pub struct TestSubchannel {
-    address: Address,
+    address: ArcAddress,
     tx_connect: mpsc::Sender<TestEvent>,
     // The work scheduler provided by the policy that created this subchannel,
     // used to deliver state updates about it.  None for subchannels that were
@@ -72,7 +99,7 @@ pub struct TestSubchannel {
 }
 
 impl TestSubchannel {
-    pub fn new(address: Address, tx_connect: mpsc::Sender<TestEvent>) -> Self {
+    pub fn new(address: ArcAddress, tx_connect: mpsc::Sender<TestEvent>) -> Self {
         Self {
             address,
             tx_connect,
@@ -81,7 +108,7 @@ impl TestSubchannel {
     }
 
     pub fn new_with_work_scheduler(
-        address: Address,
+        address: ArcAddress,
         tx_connect: mpsc::Sender<TestEvent>,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> Self {
@@ -119,8 +146,8 @@ impl ForwardingSubchannel for TestSubchannel {
         panic!("unsupported operation on a test subchannel");
     }
 
-    fn address(&self) -> Address {
-        self.address.clone()
+    fn address(&self) -> &ArcAddress {
+        &self.address
     }
 
     fn connect(&self) {
@@ -149,7 +176,7 @@ pub enum TestEvent {
     NewSubchannel(Arc<dyn Subchannel>),
     UpdatePicker(LbState),
     RequestResolution,
-    Connect(Address),
+    Connect(ArcAddress),
 }
 
 // TODO(easwars): Remove this and instead derive Debug.
@@ -159,7 +186,7 @@ impl Debug for TestEvent {
             Self::NewSubchannel(sc) => write!(f, "NewSubchannel({})", sc.address()),
             Self::UpdatePicker(state) => write!(f, "UpdatePicker({})", state.connectivity_state),
             Self::RequestResolution => write!(f, "RequestResolution"),
-            Self::Connect(addr) => write!(f, "Connect({:?})", addr.address),
+            Self::Connect(addr) => write!(f, "Connect({addr})"),
         }
     }
 }
@@ -174,7 +201,7 @@ pub struct TestChannelController {
 impl ChannelController for TestChannelController {
     fn new_subchannel(
         &mut self,
-        address: &Address,
+        address: &ArcAddress,
         work_scheduler: Arc<dyn WorkScheduler>,
     ) -> (Arc<dyn Subchannel>, SubchannelState) {
         println!("new_subchannel called for address {}", address);
@@ -279,7 +306,7 @@ impl<P> TestEnv<P> {
     /// subchannel's address equals `addr`, and returns the subchannel.
     pub fn expect_new_subchannel_for(&mut self, addr: &str) -> Arc<dyn Subchannel> {
         let sc = self.expect_new_subchannel();
-        assert_eq!(&*sc.address().address, addr);
+        assert_eq!(sc.address().to_string(), addr);
         sc
     }
 
@@ -294,7 +321,7 @@ impl<P> TestEnv<P> {
 
     /// Verifies that the policy asked a subchannel to connect, and returns that
     /// subchannel's address.
-    pub fn expect_connect(&mut self) -> Address {
+    pub fn expect_connect(&mut self) -> ArcAddress {
         match self.next_event() {
             TestEvent::Connect(addr) => addr,
             other => panic!("expected Connect event, got {other:?}"),
@@ -305,7 +332,7 @@ impl<P> TestEnv<P> {
     /// equals `addr`.
     pub fn expect_connect_to(&mut self, addr: &str) {
         let got = self.expect_connect();
-        assert_eq!(&*got.address, addr);
+        assert_eq!(got.to_string(), addr);
     }
 
     /// Verifies that the policy produced a new picker, and returns the

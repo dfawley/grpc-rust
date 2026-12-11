@@ -72,6 +72,9 @@ mod sealed {
 /// Addresses are passed around type-erased as [`ArcAddress`]; use
 /// [`ArcAddress::downcast_ref`] to access the concrete type.
 ///
+/// On the client, the concrete type of an address selects the transport used
+/// to connect to it.
+///
 /// This is analogous to Go's `net.Addr` interface.
 pub trait Address: sealed::DynEqHash + fmt::Debug + fmt::Display + Send + Sync + 'static {}
 
