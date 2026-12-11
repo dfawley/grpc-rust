@@ -28,16 +28,13 @@ use std::path::PathBuf;
 
 use tokio::net::UnixListener;
 use tokio::net::UnixStream;
-use tokio::net::unix::SocketAddr;
 use tokio::runtime::Handle;
 
-use grpc::__unstable::UnstableToken;
-use grpc::__unstable::client::name_resolution::UNIX_NETWORK_TYPE;
 use grpc::__unstable::rt::EndpointListener;
 use grpc::__unstable::rt::GrpcEndpoint;
 use grpc::__unstable::rt::StreamEndpoint;
-use grpc::server::ListenerAddress;
-use grpc::server::UnixListenerAddress;
+use grpc::core::ArcAddress;
+use grpc::core::UnixAddress;
 
 use crate::runtime::InRuntime;
 use crate::runtime::TOKIO_ACCEPT_RETRY_POLICY;
@@ -56,10 +53,10 @@ pub(crate) async fn connect(path: PathBuf) -> Result<Box<dyn GrpcEndpoint>, Stri
 pub(crate) fn bind(path: PathBuf, handle: Handle) -> Result<Box<dyn EndpointListener>, String> {
     let listener = UnixListener::bind(&path).map_err(|e| e.to_string())?;
     let local_addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let local_addr = UnixListenerAddress::new(address_string(&local_addr), UnstableToken);
+    let local_address = ArcAddress::new(UnixAddress::from_socket_addr(&local_addr.into()));
     Ok(Box::new(TokioUnixListener {
         listener,
-        local_addr,
+        local_address,
         handle,
     }))
 }
@@ -69,33 +66,16 @@ fn endpoint(stream: UnixStream) -> Result<Box<dyn GrpcEndpoint>, String> {
     let local_addr = stream.local_addr().map_err(|e| e.to_string())?;
     Ok(Box::new(StreamEndpoint::new(
         stream,
-        address_string(&local_addr).into_boxed_str(),
-        address_string(&peer_addr).into_boxed_str(),
-        UNIX_NETWORK_TYPE,
+        ArcAddress::new(UnixAddress::from_socket_addr(&local_addr.into())),
+        ArcAddress::new(UnixAddress::from_socket_addr(&peer_addr.into())),
     )))
-}
-
-/// Formats a Unix socket address like gRPC C-core and name resolution do: the
-/// path for pathname sockets, `\0` followed by the name for abstract sockets,
-/// and an empty string for unnamed sockets.
-///
-/// Non-UTF-8 paths and names are converted lossily.
-fn address_string(addr: &SocketAddr) -> String {
-    if let Some(path) = addr.as_pathname() {
-        return path.to_string_lossy().into_owned();
-    }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    if let Some(name) = addr.as_abstract_name() {
-        return format!("\0{}", String::from_utf8_lossy(name));
-    }
-    String::new()
 }
 
 /// Wraps `tokio::net::UnixListener` as an [`EndpointListener`].
 struct TokioUnixListener {
     listener: UnixListener,
     /// Determined when binding, so that binding fails if it can't be read.
-    local_addr: UnixListenerAddress,
+    local_address: ArcAddress,
     /// The runtime the listener was bound in, which `accept` runs within.
     handle: Handle,
 }
@@ -108,43 +88,14 @@ impl EndpointListener for TokioUnixListener {
             accept_with_retry(&TOKIO_ACCEPT_RETRY_POLICY, || self.listener.accept()),
         )
         .await;
-        // An accepted Unix socket's local address is always the listener's.
         Ok(Box::new(StreamEndpoint::new(
             stream,
-            self.local_addr.path().into(),
-            address_string(&peer_addr).into_boxed_str(),
-            UNIX_NETWORK_TYPE,
+            self.local_address.clone(),
+            ArcAddress::new(UnixAddress::from_socket_addr(&peer_addr.into())),
         )))
     }
 
-    fn local_addr(&self) -> &dyn ListenerAddress {
-        &self.local_addr
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::address_string;
-
-    #[test]
-    fn address_string_formats_pathname_as_path() {
-        let addr = std::os::unix::net::SocketAddr::from_pathname("/tmp/grpc.sock").unwrap();
-        assert_eq!(address_string(&addr.into()), "/tmp/grpc.sock");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn address_string_formats_abstract_name_with_leading_nul() {
-        use std::os::linux::net::SocketAddrExt;
-
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(b"grpc-test").unwrap();
-        assert_eq!(address_string(&addr.into()), "\0grpc-test");
-    }
-
-    #[tokio::test]
-    async fn address_string_formats_unnamed_as_empty() {
-        let (stream, _peer) = tokio::net::UnixStream::pair().unwrap();
-        let addr = stream.local_addr().unwrap();
-        assert_eq!(address_string(&addr), "");
+    fn local_address(&self) -> &ArcAddress {
+        &self.local_address
     }
 }

@@ -52,6 +52,7 @@ use std::time::Instant;
 use tokio::sync::watch;
 
 use crate::async_trait;
+use crate::core::ArcAddress;
 use crate::core::ConnectionInfo;
 use crate::core::RecvMessage;
 use crate::core::SendMessage;
@@ -67,7 +68,6 @@ pub mod builder;
 pub mod descriptor;
 pub(crate) mod http2_config;
 pub mod interceptor;
-mod listener_address;
 pub(crate) mod router;
 pub mod service;
 pub(crate) mod transport;
@@ -75,9 +75,6 @@ pub(crate) mod transport;
 use builder::ServerBuilder;
 pub use http2_config::Http2Config;
 use interceptor::Identity;
-pub use listener_address::ListenerAddress;
-pub use listener_address::TcpAddress;
-pub use listener_address::UnixListenerAddress;
 
 /// Settings to configure RPCs sent using the [`Handle`] trait.
 ///
@@ -150,7 +147,7 @@ pub trait Listener: sealed::Sealed {
     async fn accept(&self, token: SealedToken) -> Result<Self::Transport, String>;
 
     /// Returns the address this listener is bound to.
-    fn local_addr(&self) -> &dyn ListenerAddress;
+    fn local_address(&self) -> &ArcAddress;
 }
 
 /// A connection accepted by a [`Listener`] that can serve RPCs.
@@ -718,7 +715,6 @@ impl Trailers {
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::sync::atomic::Ordering;
@@ -729,11 +725,12 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::core::Address;
+    use crate::core::TcpAddress;
     use crate::core::test_connection_info;
     use crate::credentials::LocalServerCredentials;
     use crate::credentials::ServerCredentials;
     use crate::rt::test_runtime;
-    use crate::server::TcpAddress;
     /// A mock connection with one RPC in flight. It finishes only when the test
     /// sends on its finish sender, even after [`graceful_shutdown`], which it
     /// reports on its shutdown receiver.
@@ -950,14 +947,16 @@ mod tests {
             .unwrap();
     }
 
-    #[derive(Debug)]
-    struct MockListenerAddress;
+    #[derive(Debug, PartialEq, Eq, Hash)]
+    struct MockAddress;
 
-    impl ListenerAddress for MockListenerAddress {
-        fn network(&self) -> &str {
-            "mock"
+    impl std::fmt::Display for MockAddress {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("mock")
         }
     }
+
+    impl Address for MockAddress {}
 
     /// A mock listener that records when it is dropped via an atomic flag,
     /// and yields [`MockTransport`]s from a channel.
@@ -1005,8 +1004,10 @@ mod tests {
                 .ok_or_else(|| "mock listener closed".to_string())
         }
 
-        fn local_addr(&self) -> &dyn ListenerAddress {
-            &MockListenerAddress
+        fn local_address(&self) -> &ArcAddress {
+            static ADDR: std::sync::LazyLock<ArcAddress> =
+                std::sync::LazyLock::new(|| ArcAddress::new(MockAddress));
+            &ADDR
         }
     }
 
@@ -1262,8 +1263,10 @@ mod tests {
                 Err("simulated listener accept error".to_string())
             }
 
-            fn local_addr(&self) -> &dyn ListenerAddress {
-                &MockListenerAddress
+            fn local_address(&self) -> &ArcAddress {
+                static ADDR: std::sync::LazyLock<ArcAddress> =
+                    std::sync::LazyLock::new(|| ArcAddress::new(MockAddress));
+                &ADDR
             }
         }
 
@@ -1290,8 +1293,8 @@ mod tests {
         .await
         .unwrap();
 
-        let local_addr = listener.local_addr();
-        let tcp_addr = (local_addr as &dyn Any)
+        let local_addr = listener.local_address();
+        let tcp_addr = local_addr
             .downcast_ref::<TcpAddress>()
             .expect("expected TcpAddress");
         assert!(tcp_addr.0.port() > 0);

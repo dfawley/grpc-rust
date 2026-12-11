@@ -33,7 +33,6 @@ use std::time::Duration;
 use std::time::Instant;
 
 use grpc::__unstable::UnstableTrait;
-use grpc::__unstable::client::name_resolution::TCP_IP_NETWORK_TYPE;
 use grpc::__unstable::rt::BoxEndpoint;
 use grpc::__unstable::rt::BoxFuture;
 use grpc::__unstable::rt::DnsResolver;
@@ -44,11 +43,11 @@ use grpc::__unstable::rt::Runtime;
 use grpc::__unstable::rt::StreamEndpoint;
 use grpc::__unstable::rt::TcpOptions;
 use grpc::__unstable::rt::UnixSocketOptions;
+use grpc::core::ArcAddress;
+use grpc::core::TcpAddress;
 use grpc::rt::BoxedTaskHandle;
 use grpc::rt::Sleep;
 use grpc::rt::TaskHandle;
-use grpc::server::ListenerAddress;
-use grpc::server::TcpAddress;
 use tokio::net::TcpStream;
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
@@ -269,10 +268,12 @@ impl Runtime for TokioRuntime {
             let listener = tokio::net::TcpListener::bind(addr)
                 .await
                 .map_err(|e| e.to_string())?;
-            let local_addr = TcpAddress(listener.local_addr().map_err(|e| e.to_string())?);
+            let local_address = ArcAddress::new(TcpAddress(
+                listener.local_addr().map_err(|e| e.to_string())?,
+            ));
             Ok(Box::new(TokioTcpListener {
                 listener,
-                local_addr,
+                local_address,
                 handle,
             }) as Box<dyn EndpointListener>)
         }))
@@ -304,21 +305,12 @@ impl Runtime for TokioRuntime {
 
 /// Creates an endpoint for a connected TCP stream.
 fn tcp_endpoint(stream: TcpStream) -> Result<StreamEndpoint<TcpStream>, String> {
-    let local_addr = stream
-        .local_addr()
-        .map_err(|err| err.to_string())?
-        .to_string()
-        .into_boxed_str();
-    let peer_addr = stream
-        .peer_addr()
-        .map_err(|err| err.to_string())?
-        .to_string()
-        .into_boxed_str();
+    let local_addr = stream.local_addr().map_err(|err| err.to_string())?;
+    let peer_addr = stream.peer_addr().map_err(|err| err.to_string())?;
     Ok(StreamEndpoint::new(
         stream,
-        local_addr,
-        peer_addr,
-        TCP_IP_NETWORK_TYPE,
+        ArcAddress::new(TcpAddress(local_addr)),
+        ArcAddress::new(TcpAddress(peer_addr)),
     ))
 }
 
@@ -384,7 +376,7 @@ where
 struct TokioTcpListener {
     listener: tokio::net::TcpListener,
     /// Determined when binding, so that binding fails if it can't be read.
-    local_addr: TcpAddress,
+    local_address: ArcAddress,
     /// The runtime the listener was bound in, which `accept` runs within.
     handle: Handle,
 }
@@ -392,8 +384,10 @@ struct TokioTcpListener {
 #[grpc::async_trait]
 impl EndpointListener for TokioTcpListener {
     async fn accept(&self) -> Result<Box<dyn GrpcEndpoint>, String> {
-        // `accept` returns `peer_addr` because looking it up again could fail
-        // if the client has already reset the connection.
+        // Accepted connections report their concrete local interface address
+        // (not a wildcard listener address).  `accept` returns `peer_addr`
+        // because looking it up again could fail if the client has already
+        // reset the connection.
         let accept = accept_with_retry(&TOKIO_ACCEPT_RETRY_POLICY, || async {
             loop {
                 let (stream, peer_addr) = self.listener.accept().await?;
@@ -410,14 +404,13 @@ impl EndpointListener for TokioTcpListener {
         let (stream, local_addr, peer_addr) = InRuntime::new(self.handle.clone(), accept).await;
         Ok(Box::new(StreamEndpoint::new(
             stream,
-            local_addr.to_string().into_boxed_str(),
-            peer_addr.to_string().into_boxed_str(),
-            TCP_IP_NETWORK_TYPE,
+            ArcAddress::new(TcpAddress(local_addr)),
+            ArcAddress::new(TcpAddress(peer_addr)),
         )))
     }
 
-    fn local_addr(&self) -> &dyn ListenerAddress {
-        &self.local_addr
+    fn local_address(&self) -> &ArcAddress {
+        &self.local_address
     }
 }
 
@@ -432,6 +425,7 @@ mod tests {
     use std::time::Duration;
 
     use grpc::__unstable::rt::TcpOptions;
+    use grpc::core::TcpAddress;
     use tokio::runtime::Handle;
 
     use super::AcceptRetryPolicy;
@@ -612,7 +606,10 @@ mod tests {
 
         let endpoint =
             futures_executor::block_on(runtime.tcp_stream(addr, TcpOptions::default())).unwrap();
-        assert_eq!(endpoint.get_peer_address(), addr.to_string());
+        assert_eq!(
+            endpoint.peer_address().downcast_ref::<TcpAddress>(),
+            Some(&TcpAddress(addr))
+        );
     }
 
     #[test]

@@ -26,13 +26,13 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::core::ArcAddress;
 use crate::credentials::ServerCredentials;
 use crate::private::SealedToken;
 use crate::rt::EndpointListener;
 use crate::rt::GrpcRuntime;
 use crate::rt::UnixSocketOptions;
 use crate::server::Listener;
-use crate::server::ListenerAddress;
 use crate::server::http2_config::Http2Config;
 
 use super::connection::HyperTransport;
@@ -111,14 +111,13 @@ impl Listener for HyperListener {
             .map(|endpoint| HyperTransport::new(endpoint, self.creds.clone(), self.config.clone()))
     }
 
-    fn local_addr(&self) -> &dyn ListenerAddress {
-        self.listener.local_addr()
+    fn local_address(&self) -> &ArcAddress {
+        self.listener.local_address()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
     use std::net::IpAddr;
     use std::net::Ipv4Addr;
     use std::net::SocketAddr;
@@ -129,6 +128,8 @@ mod tests {
 
     use super::HyperListener;
     use crate::async_trait;
+    use crate::core::ArcAddress;
+    use crate::core::TcpAddress;
     use crate::credentials::LocalServerCredentials;
     use crate::private::SealedToken;
     use crate::rt::BoxEndpoint;
@@ -137,8 +138,6 @@ mod tests {
     use crate::rt::UnixSocketOptions;
     use crate::rt::test_runtime;
     use crate::server::Listener;
-    use crate::server::ListenerAddress;
-    use crate::server::TcpAddress;
     use crate::server::http2_config::Http2Config;
 
     const FAKE_ACCEPT_ERROR: &str = "fake accept error";
@@ -146,7 +145,7 @@ mod tests {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 50051);
 
     /// An [`EndpointListener`] whose `accept` always fails and whose
-    /// `local_addr` is a fixed TEST-NET-1 address.
+    /// `local_address` is a fixed TEST-NET-1 address.
     struct FakeEndpointListener;
 
     #[async_trait]
@@ -155,8 +154,10 @@ mod tests {
             Err(FAKE_ACCEPT_ERROR.to_string())
         }
 
-        fn local_addr(&self) -> &dyn ListenerAddress {
-            &TcpAddress(FAKE_LOCAL_ADDR)
+        fn local_address(&self) -> &ArcAddress {
+            static ADDR: std::sync::LazyLock<ArcAddress> =
+                std::sync::LazyLock::new(|| ArcAddress::new(TcpAddress(FAKE_LOCAL_ADDR)));
+            &ADDR
         }
     }
 
@@ -177,11 +178,8 @@ mod tests {
         )
         .await
         .unwrap();
-        let local_addr = listener.local_addr();
-        let addr = (local_addr as &dyn Any)
-            .downcast_ref::<TcpAddress>()
-            .unwrap()
-            .0;
+        let local_addr = listener.local_address();
+        let addr = local_addr.downcast_ref::<TcpAddress>().unwrap().0;
         let _client = rt.tcp_stream(addr, TcpOptions::default()).await.unwrap();
 
         let _transport = listener.accept(SealedToken).await.expect("accept failed");
@@ -249,12 +247,12 @@ mod tests {
     }
 
     #[test]
-    fn local_addr_returns_endpoint_listener_address() {
+    fn local_address_returns_endpoint_listener_address() {
         let listener = fake_listener();
 
-        let local_addr = listener.local_addr();
+        let local_addr = listener.local_address();
 
-        let addr = (local_addr as &dyn Any).downcast_ref::<TcpAddress>();
+        let addr = local_addr.downcast_ref::<TcpAddress>();
         assert_eq!(addr, Some(&TcpAddress(FAKE_LOCAL_ADDR)));
     }
 
