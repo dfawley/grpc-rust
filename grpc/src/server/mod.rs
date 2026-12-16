@@ -389,6 +389,20 @@ pub trait SendStream {
         item: ResponseStreamItem<'_>,
         options: SendOptions,
     ) -> Result<(), StreamEnded>;
+
+    /// Type-erases `self` into a [`RefSendStream`](boxed::RefSendStream).
+    ///
+    /// Overridden by `RefSendStream` to reborrow its inner stream rather than
+    /// wrapping itself, so erasing an already-erased stream adds no extra layer
+    /// of dynamic dispatch.  Use [`RefSendStream::new`](boxed::RefSendStream::new)
+    /// instead of calling this directly.
+    #[doc(hidden)]
+    fn as_ref_send_stream(&mut self, _token: SealedToken) -> boxed::RefSendStream<'_>
+    where
+        Self: Sized,
+    {
+        boxed::RefSendStream::erase(self)
+    }
 }
 
 /// Contains settings to configure a send operation on a SendStream.

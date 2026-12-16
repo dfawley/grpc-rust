@@ -33,6 +33,7 @@ use crate::async_trait;
 use crate::core::RecvMessage;
 use crate::core::StreamEnded;
 use crate::core::StreamError;
+use crate::private::SealedToken;
 use crate::send_future::SendFuture as _;
 use crate::server::CallOptions;
 use crate::server::Handle;
@@ -155,8 +156,16 @@ impl<S: SendStream> DynSendStream for S {
 pub struct RefSendStream<'a>(&'a mut dyn DynSendStream);
 
 impl<'a> RefSendStream<'a> {
-    /// Erases the type of the borrowed `stream`.
+    /// Erases the type of the borrowed `stream`.  If `stream` is already a
+    /// `RefSendStream`, its inner stream is reborrowed rather than wrapped
+    /// again, so no extra layer of dynamic dispatch is added.
     pub fn new<S: SendStream + 'a>(stream: &'a mut S) -> Self {
+        stream.as_ref_send_stream(SealedToken)
+    }
+
+    /// Wraps `stream` unconditionally.  Used by the default implementation of
+    /// [`SendStream::as_ref_send_stream`].
+    pub(super) fn erase<S: SendStream + 'a>(stream: &'a mut S) -> Self {
         Self(stream)
     }
 }
@@ -174,6 +183,10 @@ impl SendStream for RefSendStream<'_> {
         options: SendOptions,
     ) -> Result<(), StreamEnded> {
         self.0.dyn_send(item, options).await
+    }
+
+    fn as_ref_send_stream(&mut self, _token: SealedToken) -> RefSendStream<'_> {
+        RefSendStream(&mut *self.0)
     }
 }
 
@@ -283,6 +296,76 @@ mod tests {
         let handler = ArcHandler::new(NopHandler);
         let rewrapped = ArcHandler::new(handler.clone());
         assert!(Arc::ptr_eq(&handler.0, &rewrapped.0));
+    }
+
+    // Erasing an already-erased send stream reborrows the original stream
+    // rather than wrapping the `RefSendStream` in another layer.
+    #[test]
+    fn ref_send_stream_new_does_not_rewrap() {
+        let mut stream = NopSendStream;
+        let want = &raw const stream as *const ();
+        let mut tx = RefSendStream::new(&mut stream);
+        assert_eq!(&raw const *tx.0 as *const (), want);
+        let tx = RefSendStream::new(&mut tx);
+        assert_eq!(&raw const *tx.0 as *const (), want);
+    }
+
+    /// A handler that sends a message on `tx`, erasing it again via a nested
+    /// `ArcHandler`, to verify that sends pass through every layer.
+    struct SendingHandler;
+
+    impl Handle for SendingHandler {
+        async fn handle(
+            &self,
+            _headers: RequestHeaders,
+            _options: CallOptions,
+            tx: &mut impl SendStream,
+            _rx: impl RecvStream + 'static,
+        ) -> Trailers {
+            let res = tx
+                .send(
+                    ResponseStreamItem::Headers(crate::server::ResponseHeaders::new()),
+                    SendOptions::default(),
+                )
+                .await;
+            Trailers::new(res.map_err(|_| {
+                crate::StatusError::new(crate::StatusCodeError::Internal, "send failed")
+            }))
+        }
+    }
+
+    /// A send stream that counts the items sent on it.
+    #[derive(Default)]
+    struct CountingSendStream(usize);
+
+    impl SendStream for CountingSendStream {
+        async fn send(
+            &mut self,
+            _item: ResponseStreamItem<'_>,
+            _options: SendOptions,
+        ) -> Result<(), StreamEnded> {
+            self.0 += 1;
+            Ok(())
+        }
+    }
+
+    // Sends made through nested `ArcHandler`s reach the original stream.
+    #[tokio::test]
+    async fn nested_arc_handler_forwards_sends() {
+        let inner = ArcHandler::new(SendingHandler);
+        // `ArcHandler::new` would return `inner` as-is, so nest via `from_arc`.
+        let outer = ArcHandler::from_arc(Arc::new(inner));
+        let mut tx = CountingSendStream::default();
+        let trailers = outer
+            .handle(
+                RequestHeaders::new("/svc/method", test_connection_info()),
+                CallOptions::default(),
+                &mut tx,
+                NopRecvStream,
+            )
+            .await;
+        assert!(trailers.status().is_ok());
+        assert_eq!(tx.0, 1);
     }
 
     // An `ArcHandler` calls through to the handler it wraps.
