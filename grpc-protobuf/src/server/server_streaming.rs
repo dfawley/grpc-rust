@@ -22,13 +22,13 @@
  *
  */
 
-use grpc::async_trait;
 use grpc::server::CallOptions;
-use grpc::server::DynHandle;
-use grpc::server::DynRecvStream;
-use grpc::server::DynSendStream;
+use grpc::server::Handle;
+use grpc::server::RecvStream;
 use grpc::server::RequestHeaders;
+use grpc::server::SendStream;
 use grpc::server::Trailers;
+use grpc::server::boxed::RefSendStream;
 use protobuf::AsView;
 use protobuf::Message;
 use protobuf::Proxied;
@@ -77,21 +77,20 @@ impl<M> ServerStreamingAdapter<M> {
     }
 }
 
-#[async_trait]
-impl<M> DynHandle for ServerStreamingAdapter<M>
+impl<M> Handle for ServerStreamingAdapter<M>
 where
     M: ServerStreamingMethod,
 {
-    async fn dyn_handle(
+    async fn handle(
         &self,
         _headers: RequestHeaders,
         _options: CallOptions,
-        tx: &mut dyn DynSendStream,
-        mut rx: Box<dyn DynRecvStream>,
+        tx: &mut impl SendStream,
+        mut rx: impl RecvStream + 'static,
     ) -> Trailers {
         let mut req = <M::Request as Default>::default();
 
-        match rx.dyn_recv(&mut ProtoRecvMessage::from_mut(&mut req)).await {
+        match rx.recv(&mut ProtoRecvMessage::from_mut(&mut req)).await {
             None => {
                 return trailers_from_status(Err(ServerStatusError::new(
                     StatusCodeError::Internal,
@@ -107,7 +106,7 @@ where
             Some(Ok(_)) => {}
         }
 
-        match rx.dyn_recv(&mut ProtoRecvMessage::from_mut(&mut req)).await {
+        match rx.recv(&mut ProtoRecvMessage::from_mut(&mut req)).await {
             None => {}
             Some(Err(_)) => {
                 return trailers_from_status(Err(ServerStatusError::new(
@@ -123,7 +122,7 @@ where
             }
         }
 
-        let responses = GrpcStreamingResponse::new(tx);
+        let responses = GrpcStreamingResponse::new(RefSendStream::new(tx));
         let status = self.method.call(req.as_view(), responses).make_send().await;
         trailers_from_status(status)
     }
@@ -213,10 +212,10 @@ mod tests {
         let headers = RequestHeaders::new("/test.TestService/TestMethod", connection_info);
 
         let mut tx = MockSendStream;
-        let rx: Box<dyn DynRecvStream> = Box::new(MockRecvStream::new(items));
+        let rx = MockRecvStream::new(items);
 
         adapter
-            .dyn_handle(headers, CallOptions::default(), &mut tx, rx)
+            .handle(headers, CallOptions::default(), &mut tx, rx)
             .await
     }
 
